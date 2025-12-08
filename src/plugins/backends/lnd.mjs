@@ -1,8 +1,16 @@
-import fetch from "node-fetch";
+/**
+ * Minimal LND REST adapter implementing LightningProvider.
+ *
+ * Expected config fields:
+ * - LND_REST_URL    e.g. https://127.0.0.1:8080
+ * - LND_MACAROON_HEX
+ *
+ * NOTE: This assumes TLS is already trusted or you handle NODE_TLS_REJECT_UNAUTHORIZED=0
+ * in your dev env if using self-signed certs.
+ */
 
 /**
- * Minimal LND REST adapter skeleton.
- * You'll flesh out decodeInvoice/getInvoiceStatus later.
+ * @param {ReturnType<import("../../config.mjs").loadConfig>} config
  */
 export async function createLightningBackend(config) {
   const baseUrl = (config.LND_REST_URL || "").replace(/\/$/, "");
@@ -12,6 +20,12 @@ export async function createLightningBackend(config) {
     console.warn("[lnd-backend] Missing LND_REST_URL or LND_MACAROON_HEX");
   }
 
+  /**
+   * Call LND REST API with macaroon header.
+   * @param {string} path
+   * @param {string} [method]
+   * @returns {Promise<any>}
+   */
   async function callLnd(path, method = "GET") {
     const res = await fetch(baseUrl + path, {
       method,
@@ -19,43 +33,72 @@ export async function createLightningBackend(config) {
         "Grpc-Metadata-macaroon": macaroon
       }
     });
+
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`LND error ${res.status}: ${text}`);
     }
+
     return res.json();
   }
 
-  return {
-    /**
-     * Decode a BOLT11 invoice string.
-     * @param {string} bolt11
-     */
-    async decodeInvoice(bolt11) {
-      // TODO: real implementation using /v1/payreq
-      // const info = await callLnd(`/v1/payreq/${encodeURIComponent(bolt11)}`);
-      return {
-        settled: false,
-        amountSats: "0",
-        network: "btc-lightning-mainnet",
-        description: "decodeInvoice not implemented yet",
-        raw: { bolt11 }
-      };
-    },
+  /**
+   * Decode a BOLT11 invoice using /v1/payreq/{pay_req}
+   */
+  async function decodeInvoice(bolt11) {
+    const info = await callLnd(`/v1/payreq/${encodeURIComponent(bolt11)}`);
 
-    /**
-     * Check whether an invoice is settled.
-     * @param {string} bolt11
-     */
-    async getInvoiceStatus(bolt11) {
-      // TODO: real implementation mapping BOLT11 -> r_hash -> /v1/invoice
+    return {
+      settled: false, // decodePayReq itself doesn't know if it's paid
+      amountSats: String(info.num_satoshis ?? "0"),
+      network: info.network || "btc-lightning-mainnet",
+      description: info.description,
+      paymentHash: info.payment_hash,
+      timestamp: info.timestamp, // <--- added
+      expiry: info.expiry,       // <--- added
+      rawDecode: info
+    };
+  }
+
+  /**
+   * Lookup invoice status using /v1/invoice/{r_hash_str}
+   */
+  async function getInvoiceStatus(bolt11) {
+    const decoded = await decodeInvoice(bolt11);
+
+    if (!decoded.paymentHash) {
+      // can't lookup without payment hash
       return {
         settled: false,
-        amountSats: "0",
-        network: "btc-lightning-mainnet",
-        description: "getInvoiceStatus not implemented yet",
-        raw: { bolt11 }
+        amountSats: decoded.amountSats,
+        network: decoded.network,
+        description: decoded.description,
+        paymentHash: undefined,
+        timestamp: decoded.timestamp,
+        expiry: decoded.expiry,
+        rawDecode: decoded.rawDecode,
+        rawInvoice: null
       };
     }
+
+    const inv = await callLnd(`/v1/invoice/${decoded.paymentHash}`);
+
+    return {
+      settled: Boolean(inv.settled),
+      amountSats: String(inv.amt_paid_sat ?? decoded.amountSats),
+      network: decoded.network,
+      description: decoded.description || inv.memo,
+      paymentHash: decoded.paymentHash,
+      timestamp: decoded.timestamp, // reuse decoded, not "info"
+      expiry: decoded.expiry,
+      rawDecode: decoded.rawDecode,
+      rawInvoice: inv
+    };
+  }
+
+  // This object matches the LightningProvider interface.
+  return {
+    decodeInvoice,
+    getInvoiceStatus
   };
 }
