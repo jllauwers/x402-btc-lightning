@@ -1,17 +1,21 @@
-import express from "express";
 import dotenv from "dotenv";
-import { createApp } from "./setup-app.mjs";
-
 dotenv.config();
 
-async function main() {
-  const app = await createApp(express);
+import express from "express";
+import { loadConfig } from "./config.mjs";
+import { createApp } from "./setup-app.mjs";
+import { loadReplayStore } from "./replay-store.mjs";
 
-  const port = Number(process.env.PORT || "8080");
+async function main() {
+  const config = loadConfig();
+
   const replayStore = await loadReplayStore(config);
-  
+  const app = await createApp(express, replayStore);
+
+  const port = Number(config.PORT || process.env.PORT || 8080);
+
   app.listen(port, () => {
-    console.log(`x402-btc-lightning server listening on http://localhost:${port}`);
+    console.log(`[server] listening on http://localhost:${port}`);
   });
 }
 

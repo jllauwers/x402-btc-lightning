@@ -7,19 +7,11 @@ import {
 } from "./lightning/facilitator.mjs";
 
 /**
- * Simple in-memory replay protection:
- * we remember which Lightning payment hashes have already been accepted.
- *
- * NOTE: This is demo-only; in production you’d store this in a DB.
- */
-const usedPaymentHashes = new Set();
-
-/**
  * Wire up the Express app with config and Lightning backend.
  *
  * @param {typeof import("express")} express
  */
-export async function createApp(express) {
+export async function createApp(express, replayStore) {
   const config = loadConfig();
   const app = express();
   app.use(express.json());
@@ -127,8 +119,12 @@ export async function createApp(express) {
         return res.status(402).json(body);
       }
 
-      // Mark this payment hash as used globally
-      usedPaymentHashes.add(paymentHash);
+    await replayStore.markUsed(paymentHash, {
+      resource: demoRequirements1.resource || "/examples/lightning",
+      when: new Date(),
+      amountSats: demoRequirements1.maxAmountRequired
+    }); 
+
     } catch (err) {
       console.error("[examples/lightning] replay check failed:", err);
       const body = buildLightning402(demoRequirements1, "replay_check_failed");
@@ -221,7 +217,12 @@ export async function createApp(express) {
         return res.status(402).json(body);
       }
 
-      usedPaymentHashes.add(paymentHash);
+      await replayStore.markUsed(paymentHash, {
+        resource: demoRequirements2.resource || "/examples/lightning-2",
+        when: new Date(),
+        amountSats: demoRequirements2.maxAmountRequired
+      });
+
     } catch (err) {
       console.error("[examples/lightning-2] replay check failed:", err);
       const body = buildLightning402(demoRequirements2, "replay_check_failed");
