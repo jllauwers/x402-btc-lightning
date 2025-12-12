@@ -6,13 +6,16 @@
   "main": "src/server.mjs",
   "scripts": {
     "dev": "node src/server.mjs",
-    "start": "NODE_ENV=production node src/server.mjs"
+    "start": "NODE_ENV=production node src/server.mjs",
+    "test": "vitest"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "vitest": "4.0.15",
+    "supertest": "7.1.4"
   }
 }
