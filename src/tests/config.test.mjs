@@ -17,6 +17,7 @@ describe("loadConfig", () => {
   it("reads the settings and fills in the defaults", () => {
     expect(loadConfig()).toEqual({
       PORT: "8080",
+      LISTEN_HOST: "127.0.0.1",
       PUBLIC_ORIGIN: "https://shop.test",
       NETWORK: { id: "lnbtc:0f9188f13cb7b2c71f2a335e3a4fc328", currency: "bcrt" },
       LND_REST_URL: "https://127.0.0.1:8081",
@@ -26,7 +27,19 @@ describe("loadConfig", () => {
     });
   });
 
+  it("accepts http:// for a node on this machine", () => {
+    vi.stubEnv("LND_REST_URL", "http://localhost:8081");
+    expect(loadConfig().LND_REST_URL).toBe("http://localhost:8081");
+  });
+
   it.each([
+    ["PORT", "0"],
+    ["PORT", "65536"],
+    ["PORT", "80a"],
+    ["REPLAY_DB_PATH", ":memory:"],
+    ["REPLAY_DB_PATH", "file::memory:"],
+    ["LND_REST_URL", "http://lnd.test:8080"],
+    ["LND_REST_URL", "http://127.0.0.1.lnd.test"],
     ["PUBLIC_ORIGIN", ""],
     ["PUBLIC_ORIGIN", "shop.test"],
     ["PUBLIC_ORIGIN", "https://shop.test/"],

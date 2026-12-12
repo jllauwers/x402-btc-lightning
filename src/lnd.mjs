@@ -20,7 +20,7 @@ export function createLnd({ LND_REST_URL, LND_MACAROON_HEX }) {
       try {
         res = await fetch(`${LND_REST_URL}/v1/invoices`, {
           method: "POST",
-          headers: { "Grpc-Metadata-macaroon": LND_MACAROON_HEX },
+          headers: { "Content-Type": "application/json", "Grpc-Metadata-macaroon": LND_MACAROON_HEX },
           body: JSON.stringify({
             value_msat: String(amountMsat),
             description_hash: Buffer.from(descriptionHash, "hex").toString("base64"),

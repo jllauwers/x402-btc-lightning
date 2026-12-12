@@ -3,6 +3,7 @@
  * Run from the repository root: node mutinynet/run.mjs
  * It does what can be done now and says what it needs from you. Run it again to go on.
  */
+import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fetchWithX402 } from "@getalby/lightning-tools/402";
 import { dockerNodes, until } from "../regtest/nodes.mjs";
@@ -68,12 +69,16 @@ async function startShop() {
 async function buy() {
   const wallet = { payInvoice: async ({ invoice }) => ({ preimage: pay(invoice).payment_preimage }) };
   const res = await fetchWithX402(`${SHOP}/examples/lightning`, {}, { wallet });
-  if (!res.ok) throw new Error(`the purchase failed: ${res.status} ${await res.text()}`);
+  if (res.status !== 200) throw new Error(`the purchase failed: ${res.status} ${await res.text()}`);
 
-  const { transaction } = JSON.parse(atob(res.headers.get("payment-response")));
-  const { state, amt_paid_sat } = JSON.parse(lncli("seller", "lookupinvoice", transaction));
   console.log("ok   Alby's client bought:", await res.json());
-  console.log(`ok   the seller's node says: ${state}, ${amt_paid_sat} sats`);
+
+  const receipt = JSON.parse(atob(res.headers.get("payment-response")));
+  assert.equal(receipt.success, true);
+  const invoice = () => JSON.parse(lncli("seller", "lookupinvoice", receipt.transaction));
+  await until("the seller's node has collected the payment", () => invoice().state === "SETTLED");
+  assert.equal(invoice().amt_paid_msat, "1000000");
+  console.log("ok   it received exactly 1000 sats");
 }
 
 await startNodes();
