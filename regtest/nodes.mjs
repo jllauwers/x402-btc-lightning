@@ -16,18 +16,23 @@ export function dockerNodes(file, network) {
   const exec = (...args) => compose(["exec", "-T", ...args], { timeout: 90_000 });
   const lncli = (node, ...args) => exec(node, "lncli", `--network=${network}`, ...args);
 
+  const info = node => JSON.parse(lncli(node, "getinfo"));
+
   return {
     compose,
     exec,
     lncli,
-    info: node => JSON.parse(lncli(node, "getinfo")),
+    info,
 
     /** What our server needs to know about its node: may create invoices and nothing else. */
     sellerAccess: () => ({
-      pubkey: JSON.parse(lncli("seller", "getinfo")).identity_pubkey,
+      pubkey: info("seller").identity_pubkey,
       macaroon: lncli("seller", "bakemacaroon", "uri:/lnrpc.Lightning/AddInvoice").trim(),
       certificate: exec("seller", "cat", "/root/.lnd/tls.cert")
     }),
+
+    /** Throws until the buyer can pay the seller. LND calls a channel active almost a second before that. */
+    canPay: sats => lncli("buyer", "queryroutes", `--dest=${info("seller").identity_pubkey}`, `--amt=${sats}`),
 
     /** Pay an invoice with the buyer's node. The reply contains the preimage. */
     pay: invoice => JSON.parse(lncli("buyer", "payinvoice", "--force", "--json", invoice))

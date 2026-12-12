@@ -19,7 +19,7 @@ const URL_TO_BUY = `${ORIGIN}/examples/lightning?from=regtest`;
 
 const dir = mkdtempSync(join(tmpdir(), "x402-regtest-"));
 let server;
-const { compose, exec, lncli, info, sellerAccess, pay } = dockerNodes("regtest/compose.yml", "regtest");
+const { compose, exec, lncli, info, sellerAccess, canPay, pay } = dockerNodes("regtest/compose.yml", "regtest");
 const bitcoin = (...args) =>
   exec("bitcoind", "bitcoin-cli", "-regtest", "-rpcuser=regtest", "-rpcpassword=regtest", ...args);
 
@@ -36,7 +36,7 @@ async function openChannel() {
   lncli("buyer", "connect", `${seller}@seller:9735`);
   lncli("buyer", "openchannel", `--node_key=${seller}`, "--local_amt=1000000");
   bitcoin("generatetoaddress", "6", address);
-  await until("channel is open", () => ["seller", "buyer"].every(node => info(node).num_active_channels === 1));
+  await until("buyer can pay the seller", () => canPay(1000));
 }
 
 /** Start the real server as its own process, with the settings an owner would use. */

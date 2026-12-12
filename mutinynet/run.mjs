@@ -10,7 +10,7 @@ import { dockerNodes, until } from "../regtest/nodes.mjs";
 
 const SHOP = "http://127.0.0.1:8402";
 const CHANNEL_SATS = 200_000;
-const { compose, exec, lncli, info, sellerAccess, pay } = dockerNodes("mutinynet/compose.yml", "signet");
+const { compose, exec, lncli, info, sellerAccess, canPay, pay } = dockerNodes("mutinynet/compose.yml", "signet");
 
 async function startNodes() {
   compose(["up", "-d", "--build", "bitcoind"]);
@@ -30,8 +30,7 @@ async function openChannel() {
   const buyer = (...args) => JSON.parse(lncli("buyer", ...args));
   const seller = info("seller").identity_pubkey;
   // A channel that is used up does not count: the buyer then opens another one.
-  const usable = (...args) =>
-    buyer("listchannels", ...args).channels.filter(channel => Number(channel.local_balance) > 10_000).length;
+  const usable = () => buyer("listchannels").channels.some(channel => Number(channel.local_balance) > 10_000);
   const connect = () => {
     // Every time: after a restart the nodes can have other addresses.
     if (buyer("listpeers").peers.some(peer => peer.pub_key === seller)) return true;
@@ -55,7 +54,7 @@ The buyer needs test coins:
     await until("nodes are connected", connect);
     lncli("buyer", "openchannel", `--node_key=${seller}`, `--local_amt=${CHANNEL_SATS}`);
   }
-  await until("channel is open", () => connect() && usable("--active_only"), 900);
+  await until("buyer can pay the seller", () => connect() && canPay(1000), 900);
   return true;
 }
 
