@@ -14,6 +14,10 @@ updates:
     directories: [/, /mutinynet]
     schedule:
       interval: weekly
+    ignore:
+      # Stay on one long-term support version, the one the CI tests with. Change both by hand.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker-compose
     directories: [/regtest, /mutinynet]

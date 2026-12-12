@@ -180,6 +180,26 @@ describe("buying", () => {
 });
 
 describe("refusals", () => {
+  it.each([[PATH, OTHER_PATH], [OTHER_PATH, PATH]])("runs the handler of %s only for an accepted payment", async (path, other) => {
+    const handler = vi.fn((_req, res) => res.json({ sold: true }));
+    const route = { price: "1 sat", description: "counted", handler };
+    startApp({ [path]: route, [other]: { ...route, handler: (_req, res) => res.end() } });
+    const payment = await buy(path);
+
+    await get(path);
+    await get(path, "%%%");
+    await get(path, await buy(path, p => { p.payload.preimage = "ab".repeat(32); }));
+    await get(path, await buy(other));
+    await get(path, payment, { method: "HEAD" });
+    vi.spyOn(store, "consume").mockRejectedValueOnce(new Error("exact_lnbtc_replay_store_unavailable"));
+    await get(path, payment);
+    expect(handler).not.toHaveBeenCalled();
+
+    await get(path, payment);
+    await get(path, payment);
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["another route", OTHER_PATH],
     ["another query", `${PATH}?x=1`]
@@ -289,6 +309,7 @@ describe("refusals", () => {
     expect((await get(path)).status).toBe(402);
     expect(handler).not.toHaveBeenCalled();
     expect(await get(path, await buy(path))).toMatchObject({ status: 200, body: '{"sold":true}' });
+    expect(handler).toHaveBeenCalledOnce();
   });
 });
 
