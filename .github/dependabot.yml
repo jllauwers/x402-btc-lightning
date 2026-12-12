@@ -10,6 +10,16 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
 
+  - package-ecosystem: docker
+    directories: [/, /mutinynet]
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose
+    directories: [/regtest, /mutinynet]
+    schedule:
+      interval: weekly
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

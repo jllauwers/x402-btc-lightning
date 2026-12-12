@@ -3,14 +3,14 @@
  * Run from the repository root: node regtest/run.mjs
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { ExactLnbtcClient, httpRequestBinding } from "../vendor/x402-lnbtc.mjs";
+import { dockerNodes, until } from "./nodes.mjs";
 
 const REGTEST = "lnbtc:0f9188f13cb7b2c71f2a335e3a4fc328";
 const PORT = "18402";
@@ -19,24 +19,11 @@ const URL_TO_BUY = `${ORIGIN}/examples/lightning?from=regtest`;
 
 const dir = mkdtempSync(join(tmpdir(), "x402-regtest-"));
 let server;
-const run = (command, args) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const compose = (...args) => run("docker", ["compose", "-f", "regtest/compose.yml", ...args]);
-const lncli = (node, ...args) => compose("exec", "-T", node, "lncli", "--network=regtest", ...args);
+const { compose, exec, lncli, info, sellerAccess, pay } = dockerNodes("regtest/compose.yml", "regtest");
 const bitcoin = (...args) =>
-  compose("exec", "-T", "bitcoind", "bitcoin-cli", "-regtest", "-rpcuser=regtest", "-rpcpassword=regtest", ...args);
-
-async function until(what, check) {
-  for (let i = 0; i < 120; i++) {
-    try {
-      if (await check()) return console.log(`ok   ${what}`);
-    } catch { /* not ready yet */ }
-    await sleep(500);
-  }
-  throw new Error(`gave up waiting: ${what}`);
-}
+  exec("bitcoind", "bitcoin-cli", "-regtest", "-rpcuser=regtest", "-rpcpassword=regtest", ...args);
 
 async function openChannel() {
-  const info = node => JSON.parse(lncli(node, "getinfo"));
   await until("nodes started", () => info("seller") && info("buyer"));
 
   const { address } = JSON.parse(lncli("buyer", "newaddress", "p2wkh"));
@@ -50,11 +37,11 @@ async function openChannel() {
   lncli("buyer", "openchannel", `--node_key=${seller}`, "--local_amt=1000000");
   bitcoin("generatetoaddress", "6", address);
   await until("channel is open", () => ["seller", "buyer"].every(node => info(node).num_active_channels === 1));
-  return seller;
 }
 
 /** Start the real server as its own process, with the settings an owner would use. */
-async function startServer(pubkey, macaroon, certificate) {
+async function startServer({ pubkey, macaroon, certificate }) {
+  writeFileSync(join(dir, "tls.cert"), certificate);
   server = spawn(process.execPath, ["src/server.mjs"], {
     stdio: "inherit",
     env: {
@@ -66,7 +53,7 @@ async function startServer(pubkey, macaroon, certificate) {
       LND_MACAROON_HEX: macaroon,
       LND_NODE_PUBKEY: pubkey,
       REPLAY_DB_PATH: join(dir, "replay.db"),
-      NODE_EXTRA_CA_CERTS: certificate
+      NODE_EXTRA_CA_CERTS: join(dir, "tls.cert")
     }
   });
   await until("server started", async () => (await fetch(`${ORIGIN}/health`)).ok);
@@ -82,7 +69,7 @@ async function stopServer() {
 /** Pays with the buyer's LND node. */
 const payer = {
   async payInvoice(invoice) {
-    const paid = JSON.parse(lncli("buyer", "payinvoice", "--force", "--json", invoice));
+    const paid = pay(invoice);
     return {
       invoice,
       paymentHash: paid.payment_hash,
@@ -94,13 +81,10 @@ const payer = {
 };
 
 try {
-  compose("up", "-d");
-  const pubkey = await openChannel();
-
-  const macaroon = lncli("seller", "bakemacaroon", "uri:/lnrpc.Lightning/AddInvoice").trim();
-  const certificate = join(dir, "tls.cert");
-  writeFileSync(certificate, compose("exec", "-T", "seller", "cat", "/root/.lnd/tls.cert"));
-  await startServer(pubkey, macaroon, certificate);
+  compose(["up", "-d"]);
+  await openChannel();
+  const access = sellerAccess();
+  await startServer(access);
 
   // The official client pays in BTC only when told to, and up to a limit.
   const allowedAssets = [{ network: REGTEST, asset: "BTC", maxAmountPerPayment: "1000000" }];
@@ -129,7 +113,7 @@ try {
 
   assert.equal((await buy()).status, 402);
   await stopServer();
-  await startServer(pubkey, macaroon, certificate);
+  await startServer(access);
   const reused = await buy();
   assert.equal(reused.status, 402);
   assert.equal((await reused.json()).error, "duplicate_settlement");
@@ -137,6 +121,6 @@ try {
   console.log("PASSED");
 } finally {
   await stopServer();
-  compose("down", "-v");
+  compose(["down", "-v"]);
   rmSync(dir, { recursive: true });
 }

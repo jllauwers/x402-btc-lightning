@@ -98,3 +98,4 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node regtest/run.mjs
+      - run: docker build . && docker build mutinynet

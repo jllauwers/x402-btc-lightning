@@ -77,11 +77,42 @@ server {
 Set `PUBLIC_ORIGIN` to the public address, here `https://api.example.com`. The limit counts paid requests too, so leave
 room for them. Do not exempt requests that carry a payment: a fake one still makes an invoice.
 
-## Test
+## Deploy with Docker
+
+The image is Node.js on Alpine, runs without root, and holds only the server and its packages. Fill in `.env` first,
+with an `LND_REST_URL` that works from inside the container, where `127.0.0.1` is the container itself. LND must listen on
+that address (`restlisten`), and its certificate must contain that name (`tlsextradomain`, then delete `tls.cert` and
+`tls.key` and restart LND to make a new one).
 
 ```sh
-pnpm exec vitest run       # needs no node
-node regtest/run.mjs       # needs Docker: two real LND nodes on a private network, no real coins
+docker build -t x402-btc-lightning .
+docker run -d --name x402 --init --restart unless-stopped --read-only \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --env-file .env -e PORT=8080 -e REPLAY_DB_PATH=/data/replay.db -v x402-payments:/data \
+  -e NODE_EXTRA_CA_CERTS=/run/lnd.cert -v /path/to/lnd/tls.cert:/run/lnd.cert:ro \
+  -p 127.0.0.1:8080:8080 x402-btc-lightning
+```
+
+Keep the volume `x402-payments`: it holds the record of used payments. Put the proxy from the previous section in front.
+
+## Test
+
+| Command | What it needs | What it does |
+|---|---|---|
+| `pnpm exec vitest run` | nothing | Tests everything against a fake node |
+| `node regtest/run.mjs` | Docker | Pays between two real LND nodes on a private network. Cleans up after itself |
+| `node mutinynet/run.mjs` | Docker, internet, test coins | Sells on the public test network [Mutinynet](https://faucet.mutinynet.com) to Alby's client, and leaves the shop open |
+
+About Mutinynet:
+- The first run downloads the whole chain, which can take hours. You can stop the script: the nodes go on, and the next
+  run continues where it was. It tells you when and where to send the test coins.
+- The wallets have no password or seed, so use them for worthless test coins only.
+- Bitcoin there is a [modified version of Bitcoin Core](https://github.com/benthecarman/bitcoin/releases) with a block
+  every 30 seconds. `mutinynet/Dockerfile` checks the download against a fixed checksum.
+
+```sh
+docker compose -f mutinynet/compose.yml stop       # pause
+docker compose -f mutinynet/compose.yml down -v    # remove the nodes, the chain and the wallets
 ```
 
 ## Licence
