@@ -83,3 +83,8 @@ room for them. Do not exempt requests that carry a payment: a fake one still mak
 pnpm exec vitest run       # needs no node
 node regtest/run.mjs       # needs Docker: two real LND nodes on a private network, no real coins
 ```
+
+## Licence
+
+Copyright 2025-2026 NewVanguard Technologies. Apache License 2.0, see [LICENSE](LICENSE). The file in `vendor/` is
+copyright of the x402 Foundation, under the same licence: see [vendor/](vendor/README.md).
