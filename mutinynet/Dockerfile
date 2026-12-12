@@ -1,6 +1,6 @@
 # Mutinynet's version of Bitcoin Core: a public test network with a block every 30 seconds.
 # The programs need glibc, so the final image is distroless instead of Alpine: no shell, no root.
-FROM alpine:3.23 AS download
+FROM alpine:3.25 AS download
 ARG TARGETARCH
 WORKDIR /download
 RUN case "$TARGETARCH" in \
