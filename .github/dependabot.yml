@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # "npm" also covers pnpm. It needs pnpm-lock.yaml to be committed.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One pull request for the safe updates. Each major version gets its own.
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

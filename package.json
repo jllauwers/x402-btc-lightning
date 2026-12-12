@@ -3,19 +3,21 @@
   "version": "0.1.0",
   "private": false,
   "type": "module",
-  "main": "src/server.mjs",
+  "packageManager": "pnpm@10.33.0",
   "scripts": {
     "dev": "node src/server.mjs",
     "start": "NODE_ENV=production node src/server.mjs",
     "test": "vitest"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
-    "dotenv": "^16.4.5",
-    "express": "^4.21.2",
-    "vitest": "4.0.15",
-    "supertest": "7.1.4"
+    "dotenv": "^16.6.1",
+    "express": "^4.22.3"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2",
+    "vitest": "^4.1.12"
   }
 }
