@@ -1,10 +1,10 @@
 # The server, on Alpine, without root. Build and run: see README.md.
-FROM node:24.24.0-alpine AS packages
+FROM node:26.14.0-alpine AS packages
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN corepack enable && pnpm install --prod --frozen-lockfile
 
-FROM node:24.24.0-alpine
+FROM node:26.14.0-alpine
 WORKDIR /app
 # Inside the container, listen on all addresses: Docker's port mapping decides who can reach it.
 ENV NODE_ENV=production LISTEN_HOST=0.0.0.0 REPLAY_DB_PATH=/data/replay.db
