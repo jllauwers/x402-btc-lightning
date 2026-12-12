@@ -1,244 +1,120 @@
-import { loadConfig } from "./config.mjs";
+import express from "express";
 import { loadLightningBackend } from "./plugins/load-backend.mjs";
-import { readPaymentPayloadFromRequest, build402Body } from "./x402/core.mjs";
-import {
-  LightningExactFacilitator,
-  buildLightning402
-} from "./lightning/facilitator.mjs";
+import { loadReplayStore } from "./replay-store.mjs";
+import { readPayment, sendPaymentRequired, setPaymentResponse } from "./x402/core.mjs";
+import { LightningExactFacilitator } from "./lightning/facilitator.mjs";
+
+/** Terms shared by the demo endpoints. */
+const DEMO_REQUIREMENTS = {
+  scheme: "exact",
+  network: "btc-lightning-signet",
+  maxAmountRequired: "1000", // satoshis
+  asset: "BTC",
+  payTo: "lightning:lnd-node", // purely informational: the invoice names the node to pay
+  mimeType: "application/json",
+  maxTimeoutSeconds: 300
+};
+
+const DEMOS = [
+  {
+    path: "/examples/lightning",
+    description: "Lightning-powered random number demo (payment #1)",
+    message: "Access granted via x402 over Lightning 🎉 (payment #1)"
+  },
+  {
+    path: "/examples/lightning-2",
+    description: "Lightning-powered second step demo (payment #2)",
+    message: "Access granted via x402 over Lightning (payment #2)"
+  }
+];
 
 /**
- * Wire up the Express app with config and Lightning backend.
+ * Wire up the Express app. Throws when the config is not usable, so that the server does not start.
  *
- * @param {typeof import("express")} express
+ * @param {ReturnType<import("./config.mjs").loadConfig>} config
  */
-export async function createApp(express, replayStore) {
-  const config = loadConfig();
+export async function createApp(config) {
   const app = express();
-  app.use(express.json());
+  const replayStore = await loadReplayStore(config);
+  const facilitator = new LightningExactFacilitator(
+    await loadLightningBackend(config),
+    config.LIGHTNING_INVOICE_MAX_SKEW_SECONDS
+  );
 
-  // Load Lightning backend (e.g. LND, later LNbits/CLN etc.)
-  const lightningBackend = await loadLightningBackend(config);
-  const facilitator = lightningBackend
-    ? new LightningExactFacilitator(lightningBackend)
-    : null;
-
-  // Basic healthcheck
+  // Says that this server runs, not that the Lightning node answers.
   app.get("/health", (_req, res) => {
-    res.json({
-      ok: true,
-      backend: config.LIGHTNING_BACKEND || null
-    });
+    res.json({ ok: true, backend: config.LIGHTNING_BACKEND });
   });
-
-  app.get("/debug/lightning-backend", (_req, res) => {
-    res.json({
-      backend: config.LIGHTNING_BACKEND || null,
-      hasBackend: Boolean(lightningBackend)
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // x402-protected demo endpoint #1: /examples/lightning
-  // ---------------------------------------------------------------------------
 
   /**
-   * Fixed demo requirements for now.
-   * In a real system you might compute or load this from config.
+   * Payment flow shared by all paid GET endpoints. Sends the response itself when access is refused.
+   *
+   * @param {import("express").Request} req
+   * @param {import("express").Response} res
+   * @param {string} path the route path: the invoice is valid for this path only
+   * @param {typeof DEMO_REQUIREMENTS & { description: string }} requirements
+   * @returns {Promise<boolean>} true when the request is paid
    */
-  const demoRequirements1 = {
-    scheme: "exact",
-    network: "btc-lightning-signet",
-    maxAmountRequired: "1000",
-    description: "Lightning-powered random number demo (payment #1)",
-    asset: "BTC",
-    resource: "/examples/lightning",
-    mimeType: "application/json",
-    payTo: "lightning:lnd-node" // purely informational for now
-  };
-
-  app.get("/examples/lightning", async (req, res) => {
-    if (!facilitator || !lightningBackend) {
-      return res.status(500).json({ error: "lightning_backend_not_configured" });
+  async function requirePayment(req, res, path, requirements) {
+    // Express also sends HEAD requests here: they would use up a payment and return nothing.
+    if (req.method !== "GET") {
+      res.set("Allow", "GET").status(405).end();
+      return false;
     }
 
-    // 1. If there's no X-PAYMENT header -> respond with 402 + PaymentRequirements
-    const header = req.headers["x-payment"];
-    if (!header) {
-      const body = buildLightning402(demoRequirements1);
-      return res.status(402).json(body);
-    }
+    // Without this, a proxy in front could keep a paid response and serve it for free.
+    res.set("Cache-Control", "no-store");
 
-    // 2. Try to parse the X-PAYMENT header
-    const parsedHeader = readPaymentPayloadFromRequest(req);
-    if (!parsedHeader.ok) {
-      const body = build402Body([demoRequirements1], parsedHeader.error);
-      return res.status(402).json(body);
-    }
-
-    /** @type {import("./lightning/facilitator.mjs").LightningExactPayload} */
-    const payload = /** @type any */ (parsedHeader.payload);
-
-    // Sanity: scheme & network should match
-    if (payload.scheme !== "exact") {
-      const body = build402Body([demoRequirements1], "unsupported_scheme");
-      return res.status(402).json(body);
-    }
-
-    if (payload.network !== demoRequirements1.network) {
-      const body = build402Body([demoRequirements1], "wrong_network");
-      return res.status(402).json(body);
-    }
-
-    // 3. Verify economic conditions (amount, basic invoice validity)
-    const verify = await facilitator.verify(demoRequirements1, payload);
-    if (verify.invalidReason) {
-      const body = buildLightning402(demoRequirements1, verify.invalidReason);
-      return res.status(402).json(body);
-    }
-
-    // 4. Check settlement status (generic)
-    const settle = await facilitator.settle(demoRequirements1, payload);
-    if (settle.errorReason) {
-      const body = buildLightning402(demoRequirements1, settle.errorReason);
-      return res.status(402).json(body);
-    }
-
-    // 5. DEMO-SPECIFIC: enforce that this payment hash has not been used before
+    const memo = `x402 GET ${path}`;
     try {
-      const bolt11 = payload.payload && payload.payload.bolt11;
-      const status = await lightningBackend.getInvoiceStatus(bolt11);
-      const paymentHash = status.paymentHash;
+      const { payment, error: readError } = readPayment(req);
+      let { paymentHash, error } = payment
+        ? await facilitator.checkPayment(requirements, memo, payment)
+        : { error: readError };
 
-      if (!paymentHash) {
-        const body = buildLightning402(demoRequirements1, "missing_payment_hash");
-        return res.status(402).json(body);
+      // The client hung up while we asked the node: do not use up its payment.
+      if (res.destroyed) return false;
+
+      if (!error) {
+        if (await replayStore.markUsed(paymentHash)) {
+          setPaymentResponse(res, { transaction: paymentHash, network: requirements.network });
+          return true;
+        }
+        error = "payment_already_used";
       }
 
-      if (usedPaymentHashes.has(paymentHash)) {
-        const body = buildLightning402(demoRequirements1, "payment_already_used");
-        return res.status(402).json(body);
+      if (error === "payment_not_settled") {
+        // The client has paid and our node is still collecting. A 402 with a new invoice would make
+        // it pay twice, so ask it to come back with the same preimage.
+        res.set("Retry-After", "2").status(503).json({ error });
+        return false;
       }
 
-    await replayStore.markUsed(paymentHash, {
-      resource: demoRequirements1.resource || "/examples/lightning",
-      when: new Date(),
-      amountSats: demoRequirements1.maxAmountRequired
-    }); 
-
+      const invoice = await facilitator.createInvoice(requirements, memo);
+      const resource = `${req.protocol}://${req.get("host")}${path}`;
+      sendPaymentRequired(res, { ...requirements, resource, extra: { invoice } }, error);
     } catch (err) {
-      console.error("[examples/lightning] replay check failed:", err);
-      const body = buildLightning402(demoRequirements1, "replay_check_failed");
-      return res.status(402).json(body);
+      // Our fault, not the client's. The payment is not claimed, so the same preimage works later.
+      console.error(`[${path}] Lightning backend failed:`, err);
+      res.status(503).json({ error: "lightning_unavailable" });
     }
+    return false;
+  }
 
-    // 6. If we get here, payment is valid, settled, and not reused -> return demo payload
-    const demoPayload = {
-      message: "Access granted via x402 over Lightning 🎉 (payment #1)",
-      network: demoRequirements1.network,
-      transaction: "demo-txid-1", // you could plug real invoice info here
-      amountSats: demoRequirements1.maxAmountRequired,
-      randomNumber: Math.floor(Math.random() * 1_000_000)
-    };
+  for (const { path, description, message } of DEMOS) {
+    const requirements = { ...DEMO_REQUIREMENTS, description };
 
-    return res.status(200).json(demoPayload);
-  });
+    app.get(path, async (req, res) => {
+      if (!(await requirePayment(req, res, path, requirements))) return;
 
-  // ---------------------------------------------------------------------------
-  // x402-protected demo endpoint #2: /examples/lightning-2
-  // Same amount, same network, but must be a DISTINCT Lightning payment.
-  // ---------------------------------------------------------------------------
-
-  const demoRequirements2 = {
-    scheme: "exact",
-    network: "btc-lightning-signet",
-    maxAmountRequired: "1000",
-    description: "Lightning-powered second step demo (payment #2)",
-    asset: "BTC",
-    resource: "/examples/lightning-2",
-    mimeType: "application/json",
-    payTo: "lightning:lnd-node"
-  };
-
-  app.get("/examples/lightning-2", async (req, res) => {
-    if (!facilitator || !lightningBackend) {
-      return res.status(500).json({ error: "lightning_backend_not_configured" });
-    }
-
-    const header = req.headers["x-payment"];
-    if (!header) {
-      const body = buildLightning402(demoRequirements2);
-      return res.status(402).json(body);
-    }
-
-    const parsedHeader = readPaymentPayloadFromRequest(req);
-    if (!parsedHeader.ok) {
-      const body = build402Body([demoRequirements2], parsedHeader.error);
-      return res.status(402).json(body);
-    }
-
-    /** @type {import("./lightning/facilitator.mjs").LightningExactPayload} */
-    const payload = /** @type any */ (parsedHeader.payload);
-
-    if (payload.scheme !== "exact") {
-      const body = build402Body([demoRequirements2], "unsupported_scheme");
-      return res.status(402).json(body);
-    }
-
-    if (payload.network !== demoRequirements2.network) {
-      const body = build402Body([demoRequirements2], "wrong_network");
-      return res.status(402).json(body);
-    }
-
-    const verify = await facilitator.verify(demoRequirements2, payload);
-    if (verify.invalidReason) {
-      const body = buildLightning402(demoRequirements2, verify.invalidReason);
-      return res.status(402).json(body);
-    }
-
-    const settle = await facilitator.settle(demoRequirements2, payload);
-    if (settle.errorReason) {
-      const body = buildLightning402(demoRequirements2, settle.errorReason);
-      return res.status(402).json(body);
-    }
-
-    // Replay / reuse protection: same global set as endpoint #1
-    try {
-      const bolt11 = payload.payload && payload.payload.bolt11;
-      const status = await lightningBackend.getInvoiceStatus(bolt11);
-      const paymentHash = status.paymentHash;
-
-      if (!paymentHash) {
-        const body = buildLightning402(demoRequirements2, "missing_payment_hash");
-        return res.status(402).json(body);
-      }
-
-      if (usedPaymentHashes.has(paymentHash)) {
-        const body = buildLightning402(demoRequirements2, "payment_already_used");
-        return res.status(402).json(body);
-      }
-
-      await replayStore.markUsed(paymentHash, {
-        resource: demoRequirements2.resource || "/examples/lightning-2",
-        when: new Date(),
-        amountSats: demoRequirements2.maxAmountRequired
+      res.json({
+        message,
+        network: requirements.network,
+        amountSats: requirements.maxAmountRequired,
+        randomNumber: Math.floor(Math.random() * 1_000_000)
       });
-
-    } catch (err) {
-      console.error("[examples/lightning-2] replay check failed:", err);
-      const body = buildLightning402(demoRequirements2, "replay_check_failed");
-      return res.status(402).json(body);
-    }
-
-    const demoPayload = {
-      message: "Access granted via x402 over Lightning (payment #2)",
-      network: demoRequirements2.network,
-      transaction: "demo-txid-2",
-      amountSats: demoRequirements2.maxAmountRequired,
-      randomNumber: Math.floor(Math.random() * 1_000_000)
-    };
-
-    return res.status(200).json(demoPayload);
-  });
+    });
+  }
 
   return app;
 }

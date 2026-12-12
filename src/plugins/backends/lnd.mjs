@@ -2,103 +2,90 @@
  * Minimal LND REST adapter implementing LightningProvider.
  *
  * Expected config fields:
- * - LND_REST_URL    e.g. https://127.0.0.1:8080
- * - LND_MACAROON_HEX
+ * - LND_REST_URL      e.g. https://127.0.0.1:8081
+ * - LND_MACAROON_HEX  may create and look up invoices, nothing more
  *
- * NOTE: This assumes TLS is already trusted or you handle NODE_TLS_REJECT_UNAUTHORIZED=0
- * in your dev env if using self-signed certs.
+ * LND's certificate is self-signed by default: start Node with NODE_EXTRA_CA_CERTS=<path to tls.cert>.
  */
+
+const TIMEOUT_MS = 5000;
 
 /**
  * @param {ReturnType<import("../../config.mjs").loadConfig>} config
+ * @returns {Promise<import("../../lightning/provider.mjs").LightningProvider>}
  */
 export async function createLightningBackend(config) {
   const baseUrl = (config.LND_REST_URL || "").replace(/\/$/, "");
   const macaroon = config.LND_MACAROON_HEX || "";
 
-  if (!baseUrl || !macaroon) {
-    console.warn("[lnd-backend] Missing LND_REST_URL or LND_MACAROON_HEX");
+  if (!/^https?:\/\//.test(baseUrl) || !URL.canParse(baseUrl)) {
+    throw new Error("LND_REST_URL must be a URL that starts with https:// or http://");
+  }
+  if (!/^([0-9a-f]{2})+$/i.test(macaroon)) {
+    throw new Error("LND_MACAROON_HEX must be a macaroon in hex");
   }
 
   /**
-   * Call LND REST API with macaroon header.
+   * Call the LND REST API: POST when there is a body, GET otherwise.
    * @param {string} path
-   * @param {string} [method]
+   * @param {object} [body]
    * @returns {Promise<any>}
    */
-  async function callLnd(path, method = "GET") {
-    const res = await fetch(baseUrl + path, {
-      method,
-      headers: {
-        "Grpc-Metadata-macaroon": macaroon
-      }
-    });
+  async function callLnd(path, body) {
+    let res;
+    let reply;
+    try {
+      res = await fetch(baseUrl + path, {
+        method: body ? "POST" : "GET",
+        headers: { "Grpc-Metadata-macaroon": macaroon },
+        body: body && JSON.stringify(body),
+        redirect: "error", // a redirect would hand the macaroon to another address
+        signal: AbortSignal.timeout(TIMEOUT_MS)
+      });
+      reply = await res.json();
+    } catch (err) {
+      // Keep only the code: the message can quote a malformed macaroon or a piece of the reply,
+      // and the reply to a lookup contains the preimage.
+      const status = res ? ` (HTTP ${res.status})` : "";
+      throw new Error(`LND request failed${status}: ${err.cause?.code || err.name}`);
+    }
 
     if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`LND error ${res.status}: ${text}`);
+      const err = new Error(`LND error ${res.status}: ${reply.message}`);
+      err.status = res.status;
+      throw err;
     }
 
-    return res.json();
+    return reply;
   }
 
-  /**
-   * Decode a BOLT11 invoice using /v1/payreq/{pay_req}
-   */
-  async function decodeInvoice(bolt11) {
-    const info = await callLnd(`/v1/payreq/${encodeURIComponent(bolt11)}`);
+  return {
+    async createInvoice({ amountSats, memo, expirySeconds }) {
+      const reply = await callLnd("/v1/invoices", {
+        value: amountSats,
+        memo,
+        expiry: String(expirySeconds)
+      });
+      return reply.payment_request;
+    },
 
-    return {
-      settled: false, // decodePayReq itself doesn't know if it's paid
-      amountSats: String(info.num_satoshis ?? "0"),
-      network: info.network || "btc-lightning-mainnet",
-      description: info.description,
-      paymentHash: info.payment_hash,
-      timestamp: info.timestamp, // <--- added
-      expiry: info.expiry,       // <--- added
-      rawDecode: info
-    };
-  }
+    async lookupInvoice(paymentHash) {
+      let reply;
+      try {
+        reply = await callLnd(`/v1/invoice/${paymentHash}`);
+      } catch (err) {
+        if (err.status === 404) return null;
+        throw err;
+      }
 
-  /**
-   * Lookup invoice status using /v1/invoice/{r_hash_str}
-   */
-  async function getInvoiceStatus(bolt11) {
-    const decoded = await decodeInvoice(bolt11);
-
-    if (!decoded.paymentHash) {
-      // can't lookup without payment hash
+      // Pick the fields we need: the reply also contains r_preimage, which must not leave this file.
       return {
-        settled: false,
-        amountSats: decoded.amountSats,
-        network: decoded.network,
-        description: decoded.description,
-        paymentHash: undefined,
-        timestamp: decoded.timestamp,
-        expiry: decoded.expiry,
-        rawDecode: decoded.rawDecode,
-        rawInvoice: null
+        memo: reply.memo,
+        amountSats: reply.value,
+        settled: reply.state === "SETTLED",
+        canceled: reply.state === "CANCELED",
+        expiresAt: Number(reply.creation_date) + Number(reply.expiry)
       };
     }
-
-    const inv = await callLnd(`/v1/invoice/${decoded.paymentHash}`);
-
-    return {
-      settled: Boolean(inv.settled),
-      amountSats: String(inv.amt_paid_sat ?? decoded.amountSats),
-      network: decoded.network,
-      description: decoded.description || inv.memo,
-      paymentHash: decoded.paymentHash,
-      timestamp: decoded.timestamp, // reuse decoded, not "info"
-      expiry: decoded.expiry,
-      rawDecode: decoded.rawDecode,
-      rawInvoice: inv
-    };
-  }
-
-  // This object matches the LightningProvider interface.
-  return {
-    decodeInvoice,
-    getInvoiceStatus
   };
 }

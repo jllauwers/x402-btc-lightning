@@ -1,35 +1,13 @@
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { createLightningBackend as createLnd } from "./backends/lnd.mjs";
 
 /**
- * Dynamically load a Lightning backend adapter based on config.
+ * Create the Lightning backend named in the config. Add a new backend here.
  *
  * @param {ReturnType<import("../config.mjs").loadConfig>} config
+ * @returns {Promise<import("../lightning/provider.mjs").LightningProvider>}
  */
 export async function loadLightningBackend(config) {
-  const backend = (config.LIGHTNING_BACKEND || "lnd").toLowerCase();
+  if (config.LIGHTNING_BACKEND === "lnd") return createLnd(config);
 
-  let mod;
-  if (backend === "lnd") {
-    // Local default path for now; can be turned into external plugin later.
-    const full = path.resolve("src/plugins/backends/lnd.mjs");
-    try {
-      mod = await import(pathToFileURL(full).href);
-    } catch (err) {
-      console.warn("[warn] LND backend not found at", full, "-", err.message);
-      return null;
-    }
-  } else {
-    // Future: support "lnbits", "cln" and external npm modules.
-    console.warn("[warn] Unsupported LIGHTNING_BACKEND:", backend);
-    return null;
-  }
-
-  if (!mod || typeof mod.createLightningBackend !== "function") {
-    console.warn("[warn] Backend module missing createLightningBackend()");
-    return null;
-  }
-
-  const instance = await mod.createLightningBackend(config);
-  return instance;
+  throw new Error(`Unsupported LIGHTNING_BACKEND: ${config.LIGHTNING_BACKEND}`);
 }

@@ -1,14 +1,14 @@
 /**
  * Replay store interface:
- * - isUsed(paymentHash: string) => Promise<boolean>
- * - markUsed(paymentHash: string, context: { resource: string; when: Date; amountSats: string }) => Promise<void>
+ * - markUsed(paymentHash: string) => Promise<boolean>
+ *   Claims the hash in one atomic step: true for the first caller, false when it was already used.
  */
 
 /**
  * @param {ReturnType<import("./config.mjs").loadConfig>} config
  */
 export async function loadReplayStore(config) {
-  const kind = config.X402_REPLAY_STORE || process.env.X402_REPLAY_STORE || "memory";
+  const kind = config.X402_REPLAY_STORE;
 
   if (kind === "memory") {
     const used = new Set();
@@ -18,17 +18,11 @@ export async function loadReplayStore(config) {
        * @param {string} paymentHash
        * @returns {Promise<boolean>}
        */
-      async isUsed(paymentHash) {
-        return used.has(paymentHash);
-      },
-
-      /**
-       * @param {string} paymentHash
-       * @param {{ resource: string; when: Date; amountSats: string }} _context
-       * @returns {Promise<void>}
-       */
-      async markUsed(paymentHash, _context) {
+      async markUsed(paymentHash) {
+        // No await between the check and the add, so two requests cannot both pass.
+        if (used.has(paymentHash)) return false;
         used.add(paymentHash);
+        return true;
       }
     };
   }

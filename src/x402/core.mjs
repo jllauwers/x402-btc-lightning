@@ -1,18 +1,19 @@
 /**
- * x402 core helpers: PaymentRequirements, PaymentPayload parsing, 402 bodies.
+ * x402 version 1 over HTTP: headers, status codes and bodies. Nothing outside this folder knows them.
  */
 
 /**
  * @typedef {Object} PaymentRequirements
- * @property {string} scheme               // e.g. "exact"
+ * @property {string} scheme               // "exact"
  * @property {string} network              // e.g. "btc-lightning-signet"
- * @property {string} maxAmountRequired    // amount in smallest units, as a string ("1000")
- * @property {string} [resource]
- * @property {string} [description]
- * @property {string} [mimeType]
- * @property {string} [payTo]
- * @property {number} [maxTimeoutSeconds]
- * @property {string} [asset]              // e.g. "BTC"
+ * @property {string} maxAmountRequired    // price in satoshis, as a string ("1000")
+ * @property {string} asset                // "BTC"
+ * @property {string} payTo
+ * @property {string} resource             // absolute URL
+ * @property {string} description
+ * @property {string} mimeType
+ * @property {number} maxTimeoutSeconds    // equal to the invoice expiry
+ * @property {{ invoice: string }} extra   // BOLT11 invoice to pay
  */
 
 /**
@@ -23,79 +24,63 @@
  * @property {any} payload                 // scheme-specific payload
  */
 
-/**
- * @typedef {Object} X402ErrorResponseBody
- * @property {1} x402Version
- * @property {PaymentRequirements[]} [accepts]
- * @property {string} [error]
- * @property {string} [payer]
- */
+/** Errors about the form of the payment. Version 1 answers these with 400, all others with 402. */
+const MALFORMED = new Set(["invalid_payload", "invalid_x402_version", "invalid_preimage"]);
 
 /**
- * Parse a raw X-PAYMENT header JSON string into a PaymentPayload.
- *
- * Throws Errors with messages you can surface as `error` in x402 bodies:
- * - "invalid_payment_payload_json"
- * - "invalid_x402_version"
- * - "invalid_payment_payload_fields"
- *
- * @param {string} headerValue
- * @returns {PaymentPayload}
- */
-export function parsePaymentPayload(headerValue) {
-  let obj;
-  try {
-    obj = JSON.parse(headerValue);
-  } catch (e) {
-    const err = new Error("invalid_payment_payload_json");
-    err.cause = e;
-    throw err;
-  }
-
-  if (!obj || obj.x402Version !== 1) {
-    throw new Error("invalid_x402_version");
-  }
-
-  if (typeof obj.scheme !== "string" || typeof obj.network !== "string") {
-    throw new Error("invalid_payment_payload_fields");
-  }
-
-  return /** @type {PaymentPayload} */ (obj);
-}
-
-/**
- * Build a standard 402 response body.
- *
- * @param {PaymentRequirements[]} accepts
- * @param {string} [error]
- * @returns {X402ErrorResponseBody}
- */
-export function build402Body(accepts, error) {
-  /** @type {X402ErrorResponseBody} */
-  const body = { x402Version: 1 };
-  if (accepts && accepts.length) body.accepts = accepts;
-  if (error) body.error = error;
-  return body;
-}
-
-/**
- * Convenience helper: safely read & parse X-PAYMENT from an Express request.
+ * Read the payment from the X-PAYMENT header.
  *
  * @param {import("express").Request} req
- * @returns {{ ok: true, payload: PaymentPayload } | { ok: false, error: string }}
+ * @returns {{ payment?: PaymentPayload, error?: string }}
  */
-export function readPaymentPayloadFromRequest(req) {
-  const header = req.headers["x-payment"];
-  if (!header) {
-    return { ok: false, error: "missing_payment_header" };
-  }
+export function readPayment(req) {
+  const header = req.get("X-PAYMENT");
+  if (!header) return { error: "missing_payment_header" };
 
-  const raw = Array.isArray(header) ? header[0] : header;
-
+  let payment;
   try {
-    const payload = parsePaymentPayload(String(raw));
-    return { ok: true, payload };
-  } catch (e) {
-    return { ok: false, error: e.message || "invalid_payment_payload" };
+    payment = JSON.parse(Buffer.from(header, "base64").toString("utf8"));
+  } catch {
+    return { error: "invalid_payload" };
   }
+
+  if (payment?.x402Version !== 1) return { error: "invalid_x402_version" };
+
+  if (
+    typeof payment.scheme !== "string" ||
+    typeof payment.network !== "string" ||
+    typeof payment.payload !== "object" ||
+    payment.payload === null
+  ) {
+    return { error: "invalid_payload" };
+  }
+
+  return { payment };
+}
+
+/**
+ * Refuse the request and say how to pay.
+ *
+ * @param {import("express").Response} res
+ * @param {PaymentRequirements} requirements
+ * @param {string} error
+ */
+export function sendPaymentRequired(res, requirements, error) {
+  res.status(MALFORMED.has(error) ? 400 : 402).json({
+    x402Version: 1,
+    error,
+    accepts: [requirements]
+  });
+}
+
+/**
+ * Put the receipt on the response of a paid request. Version 1 lists `payer` as required, but
+ * Lightning does not reveal who paid, so it is left out, as in the upstream Lightning scheme.
+ *
+ * @param {import("express").Response} res
+ * @param {{ transaction: string, network: string }} receipt
+ */
+export function setPaymentResponse(res, { transaction, network }) {
+  const receipt = { success: true, transaction, network };
+  res.set("X-PAYMENT-RESPONSE", Buffer.from(JSON.stringify(receipt)).toString("base64"));
 }

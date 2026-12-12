@@ -1,4 +1,5 @@
-import { build402Body } from "../x402/core.mjs";
+import { createHash } from "node:crypto";
+import { networkFromBolt11 } from "./bolt11.mjs";
 
 /**
  * @typedef {import("./provider.mjs").LightningProvider} LightningProvider
@@ -7,114 +8,70 @@ import { build402Body } from "../x402/core.mjs";
  */
 
 /**
- * @typedef {PaymentRequirements & {
- *   scheme: "exact",
- *   network: string,
- *   asset?: string
- * }} LightningPaymentRequirements
- */
-
-/**
- * @typedef {PaymentPayload & {
- *   scheme: "exact",
- *   network: string,
- *   payload: {
- *     bolt11: string;
- *     invoiceId?: string;
- *   }
- * }} LightningExactPayload
- */
-
-/**
- * @typedef {Object} VerifyResponse
- * @property {string} [invalidReason]
- *
- * @typedef {Object} SettleResponse
- * @property {string} [errorReason]
- */
-
-/**
- * LightningExactFacilitator implements x402 "exact" scheme for Bitcoin Lightning.
+ * LightningExactFacilitator implements the x402 "exact" scheme for Bitcoin Lightning.
+ * The memo ties an invoice to the resource it was made for.
  */
 export class LightningExactFacilitator {
   /**
    * @param {LightningProvider} provider
+   * @param {number} maxSkewSeconds how long after expiry a paid invoice still opens the resource
    */
-  constructor(provider) {
+  constructor(provider, maxSkewSeconds) {
     this.provider = provider;
+    this.maxSkewSeconds = maxSkewSeconds;
   }
 
   /**
-   * Verify the *shape* and economic conditions of the payment (network, amount).
+   * Create a fresh invoice for the resource.
    *
-   * @param {LightningPaymentRequirements} requirements
-   * @param {LightningExactPayload} payload
-   * @returns {Promise<VerifyResponse>}
+   * @param {Omit<PaymentRequirements, "resource" | "extra">} requirements
+   * @param {string} memo
+   * @returns {Promise<string>} BOLT11 invoice
    */
-  async verify(requirements, payload) {
-    const bolt11 = payload && payload.payload && payload.payload.bolt11;
-    if (!bolt11 || typeof bolt11 !== "string") {
-      return { invalidReason: "invalid_bolt11" };
+  async createInvoice(requirements, memo) {
+    const bolt11 = await this.provider.createInvoice({
+      amountSats: requirements.maxAmountRequired,
+      memo,
+      expirySeconds: requirements.maxTimeoutSeconds
+    });
+
+    const network = networkFromBolt11(bolt11);
+    if (network !== requirements.network) {
+      throw new Error(`Lightning node made an invoice for ${network}, not ${requirements.network}`);
     }
-
-    const decoded = await this.provider.decodeInvoice(bolt11);
-
-    if (requirements.network && decoded.network && decoded.network !== requirements.network) {
-      return { invalidReason: "wrong_network" };
-    }
-
-    if (decoded.expiry && decoded.timestamp) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const createdSec = Number(decoded.timestamp);
-        const expirySec = Number(decoded.expiry);
-
-        const maxSkew = Number(process.env.LIGHTNING_INVOICE_MAX_SKEW_SECONDS || "300");
-        const deadline = createdSec + expirySec + maxSkew;
-
-        if (!Number.isNaN(createdSec) && !Number.isNaN(expirySec) && nowSec > deadline) {
-            return { invalidReason: "invoice_expired" };
-        }
-    }
-
-    const required = BigInt(requirements.maxAmountRequired);
-    const got = BigInt(decoded.amountSats || "0");
-
-    if (got < required) {
-      return { invalidReason: "insufficient_funds" };
-    }
-
-    // You could also check expiry / description here if you want strictness.
-    return {};
+    return bolt11;
   }
 
   /**
-   * Check settlement on the Lightning backend.
+   * Check that the payment was made for this resource. It does not know whether the payment was used
+   * before: the caller must still claim the payment hash in the replay store.
    *
-   * @param {LightningPaymentRequirements} requirements
-   * @param {LightningExactPayload} payload
-   * @returns {Promise<SettleResponse>}
+   * @param {Omit<PaymentRequirements, "resource" | "extra">} requirements
+   * @param {string} memo
+   * @param {PaymentPayload} payment
+   * @returns {Promise<{ paymentHash?: string, error?: string }>}
    */
-  async settle(requirements, payload) { // eslint-disable-line no-unused-vars
-    const bolt11 = payload && payload.payload && payload.payload.bolt11;
-    if (!bolt11 || typeof bolt11 !== "string") {
-      return { errorReason: "invalid_bolt11" };
+  async checkPayment(requirements, memo, payment) {
+    if (payment.scheme !== requirements.scheme) return { error: "unsupported_scheme" };
+    if (payment.network !== requirements.network) return { error: "invalid_network" };
+
+    const { preimage } = payment.payload;
+    if (typeof preimage !== "string" || !/^[0-9a-f]{64}$/.test(preimage)) {
+      return { error: "invalid_preimage" };
+    }
+    const paymentHash = createHash("sha256").update(preimage, "hex").digest("hex");
+
+    const invoice = await this.provider.lookupInvoice(paymentHash);
+    if (!invoice) return { error: "unknown_payment" };
+    if (invoice.memo !== memo) return { error: "wrong_resource" };
+    if (invoice.amountSats !== requirements.maxAmountRequired) return { error: "wrong_amount" };
+    if (invoice.canceled) return { error: "payment_canceled" };
+    if (!invoice.settled) return { error: "payment_not_settled" };
+    // Written so that a missing date counts as expired.
+    if (!(Date.now() / 1000 <= invoice.expiresAt + this.maxSkewSeconds)) {
+      return { error: "payment_expired" };
     }
 
-    const status = await this.provider.getInvoiceStatus(bolt11);
-
-    if (!status.settled) {
-      return { errorReason: "payment_not_settled" };
-    }
-
-    return {};
+    return { paymentHash };
   }
-}
-
-/**
- * Helper to build a 402 body for this scheme.
- * @param {LightningPaymentRequirements} requirements
- * @param {string} [error]
- */
-export function buildLightning402(requirements, error) {
-  return build402Body([requirements], error);
 }
