@@ -87,7 +87,8 @@ The server does not start when a setting is missing or malformed.
 | `PORT` | `8080` | Port of this server |
 | `LISTEN_HOST` | `127.0.0.1` | Address it listens on. By default only this machine can reach it, so that nobody can go around the proxy |
 | `PUBLIC_ORIGIN` | required | Address clients use, such as `https://api.example.com`, without a path |
-| `LIGHTNING_NETWORK` | required | `testnet`, `signet` (also for Mutinynet) or `regtest`. Mainnet is refused |
+| `LIGHTNING_NETWORK` | required | `testnet`, `signet` (also for Mutinynet), `regtest` or `mainnet` |
+| `MAINNET_AT_MY_OWN_RISK` | none | Must be `yes` for `mainnet`, or the server does not start. Read "Mainnet" in the README first |
 | `LND_REST_URL` | required | Address of LND's REST API. Must be `https://`, or `http://` on this machine only |
 | `LND_MACAROON_HEX` | required | Macaroon in hex |
 | `LND_NODE_PUBKEY` | required | The node's public key: `identity_pubkey` in `lncli getinfo` |

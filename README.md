@@ -5,11 +5,13 @@ holding the money. It speaks the official x402 format: scheme `exact` on `lnbtc`
 
 A client asks for a paid URL, gets a 402 with a Lightning invoice, pays it, and repeats the request with the
 preimage as proof. Each payment can be used at most once. It is recorded as used just before the route runs, so if the
-route then fails or the connection breaks, the client has paid without getting the answer. There is no refund. [src/docs/x402-lightning.md](src/docs/x402-lightning.md) describes
-what the server does, including when something goes wrong.
+route then fails or the connection breaks, the client has paid without getting the answer. There is no refund.
+[src/docs/x402-lightning.md](src/docs/x402-lightning.md) describes what the server does, including when something goes
+wrong.
 
-**Prototype, for test networks only.** Mainnet is refused. The official Lightning package is not released yet: this
-repository carries a build of the open pull request, see [vendor/](vendor/README.md).
+**Experimental.** Made for test networks, and refuses real money unless you [ask for it](#mainnet). The official
+Lightning package is not released yet: this repository carries a build of the open pull request, see
+[vendor/](vendor/README.md).
 
 ## Run it
 
@@ -84,6 +86,23 @@ server {
 
 Set `PUBLIC_ORIGIN` to the public address, here `https://api.example.com`. The limit counts paid requests too, so leave
 room for them. Do not exempt requests that carry a payment: a fake one still makes an invoice.
+
+## Mainnet
+
+**Experimental, at your own risk.** The software comes as it is, without warranty or liability: see [LICENSE](LICENSE). It
+has never been run with real money by its authors, and the Lightning package in `vendor/` has not been approved by the
+x402 maintainers. Try everything on a test network first. To take real money, set both:
+
+```sh
+LIGHTNING_NETWORK=mainnet
+MAINNET_AT_MY_OWN_RISK=yes
+```
+
+If you do:
+- Use a separate LND node that only this server uses, with a small balance. It is a hot wallet.
+- Keep prices low. There are no refunds, also not when your route fails after the payment.
+- Use HTTPS, and keep the record of used payments (`REPLAY_DB_PATH`) on a disk that survives restarts.
+- Selling for real money has legal and tax rules of its own. Those are yours to check.
 
 ## Deploy with Docker
 

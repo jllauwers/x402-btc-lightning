@@ -27,6 +27,20 @@ describe("loadConfig", () => {
     });
   });
 
+  it.each([undefined, "", "no", "true", "YES"])("refuses mainnet when MAINNET_AT_MY_OWN_RISK is %j", (value) => {
+    vi.stubEnv("LIGHTNING_NETWORK", "mainnet");
+    vi.stubEnv("MAINNET_AT_MY_OWN_RISK", value);
+    expect(loadConfig).toThrow("MAINNET_AT_MY_OWN_RISK=yes");
+  });
+
+  it("accepts mainnet only with both settings", () => {
+    vi.stubEnv("MAINNET_AT_MY_OWN_RISK", "yes");
+    expect(loadConfig().NETWORK.currency).toBe("bcrt"); // the second setting alone changes nothing
+
+    vi.stubEnv("LIGHTNING_NETWORK", "mainnet");
+    expect(loadConfig().NETWORK).toEqual({ id: "lnbtc:000000000019d6689c085ae165831e93", currency: "bc" });
+  });
+
   it("accepts http:// for a node on this machine", () => {
     vi.stubEnv("LND_REST_URL", "http://localhost:8081");
     expect(loadConfig().LND_REST_URL).toBe("http://localhost:8081");
@@ -45,7 +59,6 @@ describe("loadConfig", () => {
     ["PUBLIC_ORIGIN", "https://shop.test/"],
     ["PUBLIC_ORIGIN", "https://shop.test/api"],
     ["LIGHTNING_NETWORK", ""],
-    ["LIGHTNING_NETWORK", "mainnet"],
     ["LIGHTNING_NETWORK", "toString"],
     ["LND_REST_URL", "127.0.0.1:8081"],
     ["LND_REST_URL", "https://"],

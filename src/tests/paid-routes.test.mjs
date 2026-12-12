@@ -127,6 +127,18 @@ describe("buying", () => {
     });
   });
 
+  it("sells on mainnet to Alby's client, after the owner opted in (fake node, no real money)", async () => {
+    vi.stubEnv("LIGHTNING_NETWORK", "mainnet");
+    vi.stubEnv("MAINNET_AT_MY_OWN_RISK", "yes");
+    lnd.currency = "bc";
+    startApp();
+
+    const { terms } = await get(PATH);
+    expect(terms.accepts[0].network).toBe("lnbtc:000000000019d6689c085ae165831e93");
+    const wallet = { payInvoice: async ({ invoice }) => ({ preimage: lnd.pay(invoice) }) };
+    expect((await fetchWithX402(origin + PATH, {}, { wallet })).status).toBe(200);
+  });
+
   it("offers a fresh invoice for the exact request in every 402", async () => {
     const first = await get(`${PATH}?q=1`);
     const second = await get(`${PATH}?q=1`);
@@ -168,6 +180,26 @@ describe("buying", () => {
 });
 
 describe("refusals", () => {
+  it.each([[PATH, OTHER_PATH], [OTHER_PATH, PATH]])("runs the handler of %s only for an accepted payment", async (path, other) => {
+    const handler = vi.fn((_req, res) => res.json({ sold: true }));
+    const route = { price: "1 sat", description: "counted", handler };
+    startApp({ [path]: route, [other]: { ...route, handler: (_req, res) => res.end() } });
+    const payment = await buy(path);
+
+    await get(path);
+    await get(path, "%%%");
+    await get(path, await buy(path, p => { p.payload.preimage = "ab".repeat(32); }));
+    await get(path, await buy(other));
+    await get(path, payment, { method: "HEAD" });
+    vi.spyOn(store, "consume").mockRejectedValueOnce(new Error("exact_lnbtc_replay_store_unavailable"));
+    await get(path, payment);
+    expect(handler).not.toHaveBeenCalled();
+
+    await get(path, payment);
+    await get(path, payment);
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["another route", OTHER_PATH],
     ["another query", `${PATH}?x=1`]
@@ -277,6 +309,7 @@ describe("refusals", () => {
     expect((await get(path)).status).toBe(402);
     expect(handler).not.toHaveBeenCalled();
     expect(await get(path, await buy(path))).toMatchObject({ status: 200, body: '{"sold":true}' });
+    expect(handler).toHaveBeenCalledOnce();
   });
 });
 
