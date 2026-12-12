@@ -1,190 +1,100 @@
-# x402 "exact" on Bitcoin Lightning, version 1
+# What this server does
 
-This is the specification of what this server does. It uses the x402 version 1 message format. The scheme is
-this project's own: it is not the upstream `exact` on `lnbtc` scheme, which needs x402 version 2.
+It sells HTTP resources over Bitcoin Lightning with the official x402 scheme `exact` on `lnbtc`, x402 version 2. The
+message format and the checks are specified upstream, in `x402-foundation/x402`:
 
-## Goal
+- `specs/schemes/exact/scheme_exact_lnbtc.md` ("the scheme" below)
+- `specs/transports-v2/http.md`
+- `specs/x402-specification-v2.md`
 
-A client that knows only the URL gets a 402 with a Lightning invoice, pays it, sends back the preimage, and
-gets the resource exactly once.
+This file describes only what is specific to this server.
+
+**Goal:** a client that knows only the URL gets a 402 with a Lightning invoice, pays it, sends back the preimage, and
+gets the resource exactly once, also when the server restarts in between.
 
 ## Flow
 
 1. The client sends `GET /examples/lightning`.
-2. The server creates a fresh invoice on its Lightning node and answers 402 with that invoice.
+2. The server hashes the request, lets its LND node make a fresh invoice for that hash, and answers 402. The terms
+   are in the `PAYMENT-REQUIRED` header.
 3. The client pays the invoice. Its wallet receives the preimage, the proof of payment.
-4. The client repeats the request with the preimage in the `X-PAYMENT` header.
-5. The server computes the payment hash (SHA-256 of the preimage), looks that invoice up on its node, checks
-   it, and marks the payment hash as used.
-6. The server answers 200 with the resource and an `X-PAYMENT-RESPONSE` header.
+4. The client repeats the same request with the terms and the preimage in the `PAYMENT-SIGNATURE` header.
+5. The server checks the proof itself, without asking the node, and records the payment as used.
+6. The server answers 200 with the resource. The receipt is in the `PAYMENT-RESPONSE` header.
 
-The demo endpoints are `GET /examples/lightning` and `GET /examples/lightning-2`. Each costs 1000 satoshis
-and needs its own payment.
+The facilitator, the part of x402 that checks payments, runs inside this server. There is no separate service.
 
-## Messages
+## Who does what
 
-### Payment requirements (body of a 402 or 400)
+| Part | By |
+|---|---|
+| Headers, matching terms, order of events | `@x402/core` and `@x402/express` |
+| Request hash, invoice and preimage checks | The official Lightning package, in `vendor/` until it is released |
+| Creating invoices | `src/lnd.mjs` |
+| Record of used payments | `src/replay-store.mjs` |
+| Settings | `src/config.mjs` |
+| What is for sale | `PAID_ROUTES` in `src/setup-app.mjs` |
 
-```json
-{
-  "x402Version": 1,
-  "error": "missing_payment_header",
-  "accepts": [
-    {
-      "scheme": "exact",
-      "network": "btc-lightning-signet",
-      "maxAmountRequired": "1000",
-      "asset": "BTC",
-      "payTo": "lightning:lnd-node",
-      "resource": "http://localhost:8080/examples/lightning",
-      "description": "Lightning-powered random number demo (payment #1)",
-      "mimeType": "application/json",
-      "maxTimeoutSeconds": 300,
-      "extra": { "invoice": "lntbs10u1..." }
-    }
-  ]
-}
-```
+## Terms of the demos
 
-All fields are always present.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `x402Version` | number | Always `1` |
-| `error` | string | Why the request was refused: one of the codes under "Validation" |
-| `scheme` | string | Always `exact` |
-| `network` | string | `btc-lightning-signet` for the demos. Also known: `-mainnet`, `-testnet`, `-regtest` |
-| `maxAmountRequired` | string | The price in satoshis. The invoice is for exactly this amount |
-| `asset` | string | Always `BTC` |
-| `payTo` | string | Informational. The invoice itself names the node to pay |
-| `resource` | string | Absolute URL of the resource, without query string |
-| `description`, `mimeType` | string | What is sold, and the type of the 200 response |
-| `maxTimeoutSeconds` | number | Seconds to pay. Equal to the expiry of the invoice |
-| `extra.invoice` | string | BOLT11 invoice, new in every response |
-
-The memo of the invoice is `x402 GET <route path>`, for example `x402 GET /examples/lightning`. It ties the
-payment to what is sold. The query string is not part of it.
-
-### Payment (`X-PAYMENT` request header)
-
-Base64-encoded JSON. Raw JSON is refused.
-
-```json
-{
-  "x402Version": 1,
-  "scheme": "exact",
-  "network": "btc-lightning-signet",
-  "payload": { "preimage": "<64 lowercase hex characters>" }
-}
-```
-
-All fields are required. `scheme` and `network` repeat the values of the requirements. `preimage` is the
-32-byte preimage that paying the invoice revealed.
-
-### Receipt (`X-PAYMENT-RESPONSE` header of the 200)
-
-Base64-encoded JSON.
-
-```json
-{
-  "success": true,
-  "transaction": "<payment hash, 64 lowercase hex characters>",
-  "network": "btc-lightning-signet"
-}
-```
-
-The version 1 text lists a `payer` field as required. It is left out here, because Lightning does not reveal
-who paid. The upstream Lightning scheme leaves it out too.
-
-## Validation
-
-In this order. The first check that fails decides the answer. Every 402 and 400 carries a new invoice; the
-503 of check 12 does not.
-
-| # | Check | Error | Status |
-|---|---|---|---|
-| 1 | The `X-PAYMENT` header is present | `missing_payment_header` | 402 |
-| 2 | It is base64-encoded JSON | `invalid_payload` | 400 |
-| 3 | `x402Version` is `1` | `invalid_x402_version` | 400 |
-| 4 | `scheme` and `network` are strings, `payload` is an object | `invalid_payload` | 400 |
-| 5 | `scheme` is the one required | `unsupported_scheme` | 402 |
-| 6 | `network` is the one required | `invalid_network` | 402 |
-| 7 | `preimage` is 64 lowercase hex characters | `invalid_preimage` | 400 |
-| 8 | Our node has an invoice with this payment hash | `unknown_payment` | 402 |
-| 9 | Its memo is the memo of this resource | `wrong_resource` | 402 |
-| 10 | Its value equals the price exactly | `wrong_amount` | 402 |
-| 11 | Its state is not `CANCELED` | `payment_canceled` | 402 |
-| 12 | Its state is `SETTLED` | `payment_not_settled` | 503 |
-| 13 | Now is at most creation + expiry + `LIGHTNING_INVOICE_MAX_SKEW_SECONDS` | `payment_expired` | 402 |
-| 14 | The payment hash was not used before. Checking and marking is one atomic step | `payment_already_used` | 402 |
-
-Check 10 looks at the value of the invoice, not at the amount received. Lightning lets a payer send more; that
-buys nothing extra.
-
-Every answer of a paid route has `Cache-Control: no-store`, so that no proxy keeps a paid response.
-
-Version 1 of the HTTP transport prescribes 400 for a malformed payment and 402 for one that fails a check.
+`GET /examples/lightning` and `GET /examples/lightning-2` cost 1000 satoshis each, 1,000,000 millisatoshis in the
+messages. The invoice is valid for 300 seconds. A payment is valid for the exact URL, query included. No request
+headers are bound, because none changes the answer: the server ignores the ones that ask for changes only.
 
 ## When something goes wrong
 
-| Case | What happens |
-|---|---|
-| The node is down, does not answer within 5 seconds, or refuses our macaroon | 503 `{"error": "lightning_unavailable"}`. Nothing is marked as used: the same preimage works later, within the time of check 13 |
-| The node is on another network than the requirements | The same 503, and the reason in the log. The invoice is never handed out |
-| The client has the preimage but the node has not finished collecting | 503 `{"error": "payment_not_settled"}` with `Retry-After: 2`, and no new invoice, so that an automatic client does not pay twice. The client repeats the same request |
-| The preimage is used again, here or on the other endpoint | 402 `payment_already_used` here, `wrong_resource` there |
-| Two requests with the same preimage at once | One gets 200, the other 402 `payment_already_used` |
-| The server fails, or the connection breaks, after check 14 | The payment is used and the client has not got the resource. There is no retry and no refund |
-| The client hangs up before check 14 | Nothing is marked as used: the same preimage works later |
-| The node could not collect the payment in the end | 402 `payment_canceled`. This is final: retrying does not help |
-| The client sends `HEAD` | 405. Nothing is marked as used |
-| The client pays after expiry | LND cancels an expired invoice, so the payment fails and the client keeps the money |
-| The client pays in time but shows the preimage too late | 402 `payment_expired`. The money is gone; there is no refund |
+Every 402 has its reason in the body, as `{"error": "..."}`. With new terms it is also in `PAYMENT-REQUIRED`, without
+them in `PAYMENT-RESPONSE`.
+
+| Case | Answer | Payment used up? |
+|---|---|---|
+| Wrong proof, or an invoice this node did not sign | 402 with a reason from the scheme | no |
+| Payment used before, or one of several at the same time | 402 `duplicate_settlement` | it already was |
+| Payment for another route or query | 402 `No matching payment requirements` and a new invoice | no |
+| Any method but `GET` on a paid route | 405 | no |
+| Payment shown more than 60 seconds after the invoice expired | 402 `invalid_exact_lnbtc_invoice_expired` | no, but the money is gone |
+| The record of used payments cannot be written | 402 `exact_lnbtc_replay_store_unavailable`. The client can send the same payment again | no |
+| The node is down or refuses us, no payment sent | 500. The reason is in the log | - |
+| The node is down, valid payment sent | 200: the node is not needed | yes |
+| The node is on another network, or is not `LND_NODE_PUBKEY` | 500. The invoice is never handed out | - |
+| The route fails, or the connection breaks, after the payment is recorded | The route's own error, with a receipt if it answers | yes, and there is no refund |
+
+Changing a price, the node or `PUBLIC_ORIGIN` makes invoices that are paid but not yet used worthless.
+
+After a 402 **without** a new invoice, a client should look at the reason before it pays again.
 
 ## Security
 
-- **The preimage is bearer proof.** It shows that the invoice was paid, not by whom. Whoever sends it first
-  gets the resource, and every node that forwarded the payment has seen it. Use HTTPS in front of this server.
-  The server does not log preimages or send them back.
-- **Every unpaid request creates an invoice on the node.** That includes every refused payment. A public
-  deployment needs rate limiting in front of this server. It is not built here.
-- **The replay store is in memory.** It forgets everything on restart, and two server processes do not share
-  it. After a restart, a used preimage works once more until check 13 stops it: for the demos, at most 600
-  seconds after the invoice was created.
-- **One node, one server.** The memo names the route, not the server. Two servers with the same routes on one
-  node accept each other's payments, and so does this server for any invoice with the same memo and value that
-  someone else with access to the node creates.
-- **Behind a proxy** that handles HTTPS, `resource` says `http://`. It is informational: no check uses it.
+- **The node belongs to this server alone.** Whoever else can create invoices with the same node key can pay
+  themselves and use that proof here.
+- **The macaroon is a secret, even with one permission.** `AddInvoice` lets the caller choose the preimage.
+- **The preimage is bearer proof.** It shows that the invoice was paid, not by whom. Use HTTPS.
+- **A payment counts as soon as the client has the preimage.** In rare cases the node can still fail to collect it.
+  The seller carries that risk, as the scheme intends.
+- **Every unpaid request creates an invoice.** Limit requests per visitor in a proxy in front. The README has an
+  example.
+- **The record must survive.** Without that file, recent payments can be used again. Servers that sell for the
+  same node must share one record: this one is a file, so that means one machine.
 
-## Environment variables
+## Settings
+
+The server does not start when a setting is missing or malformed.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PORT` | `8080` | Port of this server. LND's default REST port is the same |
-| `LIGHTNING_BACKEND` | `lnd` | Only `lnd` exists. The server does not start with another value |
-| `LND_REST_URL` | none, required | Address of LND's REST API, normally `https://` |
-| `LND_MACAROON_HEX` | none, required | Macaroon in hex. Secret |
-| `LIGHTNING_INVOICE_MAX_SKEW_SECONDS` | `300` | Extra seconds after expiry in which a preimage is accepted. The server does not start when this is not a number |
-| `X402_REPLAY_STORE` | `memory` | Only `memory` exists. The server does not start with another value |
+| `PORT` | `8080` | Port of this server |
+| `PUBLIC_ORIGIN` | required | Address clients use, such as `https://api.example.com`, without a path |
+| `LIGHTNING_NETWORK` | required | `testnet`, `signet` (also for Mutinynet) or `regtest`. Mainnet is refused |
+| `LND_REST_URL` | required | Address of LND's REST API, normally `https://` |
+| `LND_MACAROON_HEX` | required | Macaroon in hex |
+| `LND_NODE_PUBKEY` | required | The node's public key: `identity_pubkey` in `lncli getinfo` |
+| `REPLAY_DB_PATH` | `data/replay.db` | The record of used payments |
 
-LND's certificate is self-signed by default. Let Node.js trust it with `NODE_EXTRA_CA_CERTS=<path to
-tls.cert>`. Set that in the shell: Node.js reads it before it reads `.env`. Do not turn certificate checks off.
+The scheme defines ids for mainnet and testnet only. For signet and regtest this server uses ids that follow the same
+rule and that other x402 Lightning tools use too: see `src/config.mjs`.
 
-## LND permissions
+Create the macaroon with `lncli bakemacaroon uri:/lnrpc.Lightning/AddInvoice`. It can create invoices and nothing
+else.
 
-| Call | Permission |
-|---|---|
-| `POST /v1/invoices` (create) | `invoices:write` |
-| `GET /v1/invoice/{payment hash}` (look up) | `invoices:read` |
-
-The stock `invoice.macaroon` has both, so it works. It also allows creating on-chain addresses and reading
-on-chain data, so a custom macaroon is better:
-
-```sh
-lncli bakemacaroon uri:/lnrpc.Lightning/AddInvoice uri:/lnrpc.Lightning/LookupInvoice
-```
-
-This allows the two calls above and nothing else. The general `invoices:write` can also settle and cancel invoices.
-
-Looking up an invoice returns its preimage, so whoever has this macaroon can use a payment of someone else before
-they do. Treat it as a secret.
+LND's certificate is self-signed by default. Let Node.js trust it with `NODE_EXTRA_CA_CERTS=<path to tls.cert>`. Set
+that in the shell: Node.js reads it before it reads `.env`. Do not turn certificate checks off.

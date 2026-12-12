@@ -1,120 +1,93 @@
 import express from "express";
-import { loadLightningBackend } from "./plugins/load-backend.mjs";
-import { loadReplayStore } from "./replay-store.mjs";
-import { readPayment, sendPaymentRequired, setPaymentResponse } from "./x402/core.mjs";
-import { LightningExactFacilitator } from "./lightning/facilitator.mjs";
+import { x402Facilitator } from "@x402/core/facilitator";
+import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { ExactLnbtcFacilitator, ExactLnbtcServer, httpTransportBinding } from "../vendor/x402-lnbtc.mjs";
 
-/** Terms shared by the demo endpoints. */
-const DEMO_REQUIREMENTS = {
-  scheme: "exact",
-  network: "btc-lightning-signet",
-  maxAmountRequired: "1000", // satoshis
-  asset: "BTC",
-  payTo: "lightning:lnd-node", // purely informational: the invoice names the node to pay
-  mimeType: "application/json",
-  maxTimeoutSeconds: 300
+/** What is for sale: GET only. The full URL, query included, is part of what a payment pays for. */
+const PAID_ROUTES = {
+  "/examples/lightning": {
+    price: "1000 sats",
+    description: "Lightning-powered random number demo (payment #1)",
+    handler: (_req, res) => res.json({
+      message: "Access granted via x402 over Lightning 🎉 (payment #1)",
+      randomNumber: Math.floor(Math.random() * 1_000_000)
+    })
+  },
+  "/examples/lightning-2": {
+    price: "1000 sats",
+    description: "Lightning-powered second step demo (payment #2)",
+    handler: (_req, res) => res.json({
+      message: "Access granted via x402 over Lightning (payment #2)",
+      randomNumber: Math.floor(Math.random() * 1_000_000)
+    })
+  }
 };
 
-const DEMOS = [
-  {
-    path: "/examples/lightning",
-    description: "Lightning-powered random number demo (payment #1)",
-    message: "Access granted via x402 over Lightning 🎉 (payment #1)"
-  },
-  {
-    path: "/examples/lightning-2",
-    description: "Lightning-powered second step demo (payment #2)",
-    message: "Access granted via x402 over Lightning (payment #2)"
-  }
-];
-
 /**
- * Wire up the Express app. Throws when the config is not usable, so that the server does not start.
+ * Wire up the Express app. The official x402 packages do the protocol, inside this process.
  *
  * @param {ReturnType<import("./config.mjs").loadConfig>} config
+ * @param {ReturnType<import("./lnd.mjs").createLnd>} lnd
+ * @param {ReturnType<import("./replay-store.mjs").openReplayStore>} replayStore
+ * @param {typeof PAID_ROUTES} [routes]
  */
-export async function createApp(config) {
+export function createApp(config, lnd, replayStore, routes = PAID_ROUTES) {
+  const { id: network, currency } = config.NETWORK;
+  const networks = { [network]: currency };
+
+  const facilitator = new x402Facilitator()
+    .register(network, new ExactLnbtcFacilitator({ replayStore, networks }));
+  const x402 = new x402ResourceServer({
+    verify: facilitator.verify.bind(facilitator),
+    settle: facilitator.settle.bind(facilitator),
+    getSupported: async () => facilitator.getSupported()
+  }).register(network, new ExactLnbtcServer({
+    receiver: lnd,
+    networks,
+    requestBinding: httpTransportBinding({ publicOrigin: config.PUBLIC_ORIGIN })
+  }));
+
   const app = express();
-  const replayStore = await loadReplayStore(config);
-  const facilitator = new LightningExactFacilitator(
-    await loadLightningBackend(config),
-    config.LIGHTNING_INVOICE_MAX_SKEW_SECONDS
-  );
+  // Believe a proxy on this machine or a private network when it says the client used https.
+  app.set("trust proxy", ["loopback", "uniquelocal"]);
 
   // Says that this server runs, not that the Lightning node answers.
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, backend: config.LIGHTNING_BACKEND });
+    res.json({ ok: true });
   });
 
-  /**
-   * Payment flow shared by all paid GET endpoints. Sends the response itself when access is refused.
-   *
-   * @param {import("express").Request} req
-   * @param {import("express").Response} res
-   * @param {string} path the route path: the invoice is valid for this path only
-   * @param {typeof DEMO_REQUIREMENTS & { description: string }} requirements
-   * @returns {Promise<boolean>} true when the request is paid
-   */
-  async function requirePayment(req, res, path, requirements) {
-    // Express also sends HEAD requests here: they would use up a payment and return nothing.
-    if (req.method !== "GET") {
-      res.set("Allow", "GET").status(405).end();
-      return false;
-    }
-
-    // Without this, a proxy in front could keep a paid response and serve it for free.
-    res.set("Cache-Control", "no-store");
-
-    const memo = `x402 GET ${path}`;
-    try {
-      const { payment, error: readError } = readPayment(req);
-      let { paymentHash, error } = payment
-        ? await facilitator.checkPayment(requirements, memo, payment)
-        : { error: readError };
-
-      // The client hung up while we asked the node: do not use up its payment.
-      if (res.destroyed) return false;
-
-      if (!error) {
-        if (await replayStore.markUsed(paymentHash)) {
-          setPaymentResponse(res, { transaction: paymentHash, network: requirements.network });
-          return true;
-        }
-        error = "payment_already_used";
-      }
-
-      if (error === "payment_not_settled") {
-        // The client has paid and our node is still collecting. A 402 with a new invoice would make
-        // it pay twice, so ask it to come back with the same preimage.
-        res.set("Retry-After", "2").status(503).json({ error });
-        return false;
-      }
-
-      const invoice = await facilitator.createInvoice(requirements, memo);
-      const resource = `${req.protocol}://${req.get("host")}${path}`;
-      sendPaymentRequired(res, { ...requirements, resource, extra: { invoice } }, error);
-    } catch (err) {
-      // Our fault, not the client's. The payment is not claimed, so the same preimage works later.
-      console.error(`[${path}] Lightning backend failed:`, err);
-      res.status(503).json({ error: "lightning_unavailable" });
-    }
-    return false;
-  }
-
-  for (const { path, description, message } of DEMOS) {
-    const requirements = { ...DEMO_REQUIREMENTS, description };
-
-    app.get(path, async (req, res) => {
-      if (!(await requirePayment(req, res, path, requirements))) return;
-
-      res.json({
-        message,
-        network: requirements.network,
-        amountSats: requirements.maxAmountRequired,
-        randomNumber: Math.floor(Math.random() * 1_000_000)
-      });
+  for (const [path, { price, description, handler }] of Object.entries(routes)) {
+    const terms = {
+      accepts: [{ scheme: "exact", price, network, payTo: config.LND_NODE_PUBKEY, maxTimeoutSeconds: 300 }],
+      description,
+      mimeType: "application/json",
+      // The reason is in a header. Repeat it in the body, for people.
+      settlementFailedResponseBody: async (_context, failure) => ({
+        contentType: "application/json",
+        body: { error: failure.errorReason }
+      })
+    };
+    // The paywall gets terms without a path, so Express alone decides which route a request is for. With two
+    // route tables, a path that only Express recognises would be free.
+    app.all(path, prepare, paymentMiddleware(terms, x402), (req, res, next) => {
+      // Express 4 does not catch a rejected async handler.
+      Promise.resolve(handler(req, res, next)).catch(next);
     });
   }
 
   return app;
+}
+
+/** Runs before the paywall of every paid route. */
+function prepare(req, res, next) {
+  // Express also sends HEAD requests to GET routes: they would sell an empty answer.
+  if (req.method !== "GET") return res.set("Allow", "GET").status(405).end();
+
+  // These would turn a paid answer into an empty 304.
+  delete req.headers["if-none-match"];
+  delete req.headers["if-modified-since"];
+
+  // Without this, a proxy in front could keep a paid answer and serve it for free.
+  res.set("Cache-Control", "no-store");
+  next();
 }

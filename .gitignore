@@ -16,6 +16,13 @@ logs
 .env
 .env.local
 
+# Record of used payments
+/data/
+
+# Claude Code
+CLAUDE.md
+.claude/
+
 # OS
 .DS_Store
 Thumbs.db
