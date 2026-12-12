@@ -1,0 +1,49 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { loadConfig } from "../config.mjs";
+
+beforeEach(() => {
+  vi.stubEnv("PUBLIC_ORIGIN", "https://shop.test");
+  vi.stubEnv("LIGHTNING_NETWORK", "regtest");
+  vi.stubEnv("LND_REST_URL", "https://127.0.0.1:8081/");
+  vi.stubEnv("LND_MACAROON_HEX", "0201c0ffee");
+  vi.stubEnv("LND_NODE_PUBKEY", "02" + "ab".repeat(32));
+  vi.stubEnv("PORT", "");
+  vi.stubEnv("REPLAY_DB_PATH", "");
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe("loadConfig", () => {
+  it("reads the settings and fills in the defaults", () => {
+    expect(loadConfig()).toEqual({
+      PORT: "8080",
+      PUBLIC_ORIGIN: "https://shop.test",
+      NETWORK: { id: "lnbtc:0f9188f13cb7b2c71f2a335e3a4fc328", currency: "bcrt" },
+      LND_REST_URL: "https://127.0.0.1:8081",
+      LND_MACAROON_HEX: "0201c0ffee",
+      LND_NODE_PUBKEY: "02" + "ab".repeat(32),
+      REPLAY_DB_PATH: "data/replay.db"
+    });
+  });
+
+  it.each([
+    ["PUBLIC_ORIGIN", ""],
+    ["PUBLIC_ORIGIN", "shop.test"],
+    ["PUBLIC_ORIGIN", "https://shop.test/"],
+    ["PUBLIC_ORIGIN", "https://shop.test/api"],
+    ["LIGHTNING_NETWORK", ""],
+    ["LIGHTNING_NETWORK", "mainnet"],
+    ["LIGHTNING_NETWORK", "toString"],
+    ["LND_REST_URL", "127.0.0.1:8081"],
+    ["LND_REST_URL", "https://"],
+    ["LND_MACAROON_HEX", "your_macaroon_hex_here"],
+    ["LND_MACAROON_HEX", "c0ffe"],
+    ["LND_NODE_PUBKEY", "04" + "ab".repeat(32)],
+    ["LND_NODE_PUBKEY", "02" + "AB".repeat(32)]
+  ])("refuses %s=%j, without repeating it", (name, value) => {
+    vi.stubEnv(name, value);
+    const err = (() => { try { loadConfig(); } catch (e) { return e; } })();
+    expect(err?.message).toMatch(new RegExp(`^${name} must be `));
+    if (name === "LND_MACAROON_HEX") expect(err.message).not.toContain(value);
+  });
+});

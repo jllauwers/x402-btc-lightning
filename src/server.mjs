@@ -1,25 +1,11 @@
-import dotenv from "dotenv";
-dotenv.config();
-
-import express from "express";
 import { loadConfig } from "./config.mjs";
+import { createLnd } from "./lnd.mjs";
+import { openReplayStore } from "./replay-store.mjs";
 import { createApp } from "./setup-app.mjs";
-import { loadReplayStore } from "./replay-store.mjs";
 
-async function main() {
-  const config = loadConfig();
+const config = loadConfig();
+const app = createApp(config, createLnd(config), openReplayStore(config.REPLAY_DB_PATH));
 
-  const replayStore = await loadReplayStore(config);
-  const app = await createApp(express, replayStore);
-
-  const port = Number(config.PORT || process.env.PORT || 8080);
-
-  app.listen(port, () => {
-    console.log(`[server] listening on http://localhost:${port}`);
-  });
-}
-
-main().catch(err => {
-  console.error("[fatal]", err);
-  process.exit(1);
+app.listen(Number(config.PORT), () => {
+  console.log(`[server] listening on http://localhost:${config.PORT}`);
 });

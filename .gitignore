@@ -6,7 +6,6 @@ yarn-error.log*
 pnpm-debug.log*
 package-lock.json
 yarn.lock
-pnpm-lock.yaml
 
 # Logs
 logs
@@ -16,6 +15,13 @@ logs
 # Env
 .env
 .env.local
+
+# Record of used payments
+/data/
+
+# Claude Code
+CLAUDE.md
+.claude/
 
 # OS
 .DS_Store

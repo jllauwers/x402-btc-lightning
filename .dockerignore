@@ -1,0 +1,10 @@
+# Only what the image needs. Everything else, secrets included, stays out of the build.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!LICENSE
+!src
+src/docs
+src/tests
+!vendor

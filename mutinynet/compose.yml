@@ -1,0 +1,66 @@
+# Our server on the public Mutinynet test network, with worthless coins. Started by run.mjs.
+name: x402-mutinynet
+
+x-locked-down: &locked-down
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-lnd: &lnd
+  <<: *locked-down
+  image: lightninglabs/lnd:v0.21.8-beta
+  # LND does not reconnect by itself to a Bitcoin node that was replaced.
+  depends_on: { bitcoind: { condition: service_started, restart: true } }
+  stop_grace_period: 1m
+  command:
+    - --noseedbackup # no password and no seed: for worthless coins only
+    - --bitcoin.signet
+    - --bitcoin.node=bitcoind
+    - --bitcoind.rpchost=bitcoind:38332
+    - --bitcoind.rpcuser=mutinynet
+    - --bitcoind.rpcpass=mutinynet
+    - --bitcoind.zmqpubrawblock=tcp://bitcoind:28334
+    - --bitcoind.zmqpubrawtx=tcp://bitcoind:28335
+    - --restlisten=0.0.0.0:8080
+    - --tlsextradomain=seller
+
+services:
+  bitcoind:
+    <<: *locked-down
+    build: .
+    read_only: true
+    stop_grace_period: 2m
+    volumes: ["blocks:/home/nonroot/.bitcoin/signet"]
+
+  seller:
+    <<: *lnd
+    volumes: ["seller:/root/.lnd"]
+
+  buyer:
+    <<: *lnd
+    volumes: ["buyer:/root/.lnd"]
+
+  shop:
+    <<: *locked-down
+    build: ..
+    init: true
+    ports: ["127.0.0.1:8402:8080"]
+    environment:
+      PUBLIC_ORIGIN: http://127.0.0.1:8402
+      LIGHTNING_NETWORK: signet
+      LND_REST_URL: https://seller:8080
+      LND_MACAROON_HEX: ${SELLER_MACAROON:-}
+      LND_NODE_PUBKEY: ${SELLER_PUBKEY:-}
+      NODE_EXTRA_CA_CERTS: /run/seller-tls.cert
+    configs: [{ source: seller-tls, target: /run/seller-tls.cert }]
+    volumes: ["payments:/data"]
+
+configs:
+  seller-tls:
+    content: ${SELLER_TLS:-}
+
+volumes:
+  blocks:
+  seller:
+  buyer:
+  payments:

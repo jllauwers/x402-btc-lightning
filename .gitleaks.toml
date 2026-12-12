@@ -1,0 +1,15 @@
+# The default gitleaks rules do not know LND macaroons, the main secret of this project.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "lnd-macaroon-hex"
+description = "LND macaroon in hex"
+regex = '''(?i)\b0201036c6e64[0-9a-f]{40,}'''
+keywords = ["0201036c6e64"]
+
+[[rules]]
+id = "lnd-macaroon-base64"
+description = "LND macaroon in base64"
+regex = '''AgEDbG5k[A-Za-z0-9+/_-]{30,}'''
+keywords = ["agedbg5k"]

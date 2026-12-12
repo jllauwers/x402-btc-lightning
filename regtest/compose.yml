@@ -1,0 +1,39 @@
+# A private Lightning network: no real coins, nothing leaves this machine. Used by run.mjs.
+name: x402-regtest
+
+x-lnd: &lnd
+  image: lightninglabs/lnd:v0.21.8-beta
+  depends_on: [bitcoind]
+  restart: on-failure # bitcoind needs a moment to start
+  command:
+    - --noseedbackup
+    - --bitcoin.regtest
+    - --bitcoin.node=bitcoind
+    - --bitcoind.rpchost=bitcoind
+    - --bitcoind.rpcuser=regtest
+    - --bitcoind.rpcpass=regtest
+    - --bitcoind.zmqpubrawblock=tcp://bitcoind:28334
+    - --bitcoind.zmqpubrawtx=tcp://bitcoind:28335
+    - --restlisten=0.0.0.0:8080
+
+services:
+  bitcoind:
+    image: polarlightning/bitcoind:30.0
+    command:
+      - bitcoind
+      - -regtest
+      - -server
+      - -rpcuser=regtest
+      - -rpcpassword=regtest
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -zmqpubrawblock=tcp://0.0.0.0:28334
+      - -zmqpubrawtx=tcp://0.0.0.0:28335
+      - -fallbackfee=0.0002
+
+  seller:
+    <<: *lnd
+    ports: ["127.0.0.1:18081:8080"]
+
+  buyer:
+    <<: *lnd
