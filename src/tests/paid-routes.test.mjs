@@ -127,6 +127,18 @@ describe("buying", () => {
     });
   });
 
+  it("sells on mainnet to Alby's client, after the owner opted in (fake node, no real money)", async () => {
+    vi.stubEnv("LIGHTNING_NETWORK", "mainnet");
+    vi.stubEnv("MAINNET_AT_MY_OWN_RISK", "yes");
+    lnd.currency = "bc";
+    startApp();
+
+    const { terms } = await get(PATH);
+    expect(terms.accepts[0].network).toBe("lnbtc:000000000019d6689c085ae165831e93");
+    const wallet = { payInvoice: async ({ invoice }) => ({ preimage: lnd.pay(invoice) }) };
+    expect((await fetchWithX402(origin + PATH, {}, { wallet })).status).toBe(200);
+  });
+
   it("offers a fresh invoice for the exact request in every 402", async () => {
     const first = await get(`${PATH}?q=1`);
     const second = await get(`${PATH}?q=1`);
