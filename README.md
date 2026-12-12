@@ -4,7 +4,8 @@ A small server that charges for HTTP requests over Bitcoin Lightning, with your 
 holding the money. It speaks the official x402 format: scheme `exact` on `lnbtc`, x402 version 2.
 
 A client asks for a paid URL, gets a 402 with a Lightning invoice, pays it, and repeats the request with the
-preimage as proof. It gets the resource once. [src/docs/x402-lightning.md](src/docs/x402-lightning.md) describes
+preimage as proof. Each payment can be used at most once. It is recorded as used just before the route runs, so if the
+route then fails or the connection breaks, the client has paid without getting the answer. There is no refund. [src/docs/x402-lightning.md](src/docs/x402-lightning.md) describes
 what the server does, including when something goes wrong.
 
 **Prototype, for test networks only.** Mainnet is refused. The official Lightning package is not released yet: this
@@ -27,13 +28,20 @@ With [Alby's library](https://github.com/getAlby/js-lightning-tools), version 10
 returns the preimage:
 
 ```js
-import { fetchWithX402 } from "@getalby/lightning-tools/402";
+import { fetch402 } from "@getalby/lightning-tools/402";
 
 const wallet = { payInvoice: async ({ invoice }) => ({ preimage: await payWithYourWallet(invoice) }) };
-const res = await fetchWithX402("http://localhost:8080/examples/lightning", {}, { wallet });
+const res = await fetch402("http://localhost:8080/examples/lightning", {}, { wallet, maxAmount: 1000 });
 ```
 
-The official `@x402/core` client works too, but pays in BTC only when told to: see `regtest/run.mjs`.
+`maxAmount` is the most it may pay, in satoshis. Always set it: the price comes from the server. Routing fees come on
+top, so limit those in your wallet.
+
+Alby's library knows signet (also Mutinynet, where we tested it) and testnet, but not regtest. There, use the official
+`@x402/core` client, which pays in BTC only when told to: see `regtest/run.mjs`.
+
+A browser gets a page that says payment is required. There is no payment page, and scripts on other websites cannot call
+the paid routes.
 
 ## Charge for your own route
 
@@ -88,7 +96,7 @@ that address (`restlisten`), and its certificate must contain that name (`tlsext
 docker build -t x402-btc-lightning .
 docker run -d --name x402 --init --restart unless-stopped --read-only \
   --cap-drop ALL --security-opt no-new-privileges \
-  --env-file .env -e PORT=8080 -e REPLAY_DB_PATH=/data/replay.db -v x402-payments:/data \
+  --env-file .env -e PORT=8080 -e LISTEN_HOST=0.0.0.0 -e REPLAY_DB_PATH=/data/replay.db -v x402-payments:/data \
   -e NODE_EXTRA_CA_CERTS=/run/lnd.cert -v /path/to/lnd/tls.cert:/run/lnd.cert:ro \
   -p 127.0.0.1:8080:8080 x402-btc-lightning
 ```

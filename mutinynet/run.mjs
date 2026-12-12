@@ -3,13 +3,14 @@
  * Run from the repository root: node mutinynet/run.mjs
  * It does what can be done now and says what it needs from you. Run it again to go on.
  */
+import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fetchWithX402 } from "@getalby/lightning-tools/402";
 import { dockerNodes, until } from "../regtest/nodes.mjs";
 
 const SHOP = "http://127.0.0.1:8402";
 const CHANNEL_SATS = 200_000;
-const { compose, exec, lncli, info, sellerAccess, pay } = dockerNodes("mutinynet/compose.yml", "signet");
+const { compose, exec, lncli, info, sellerAccess, canPay, pay } = dockerNodes("mutinynet/compose.yml", "signet");
 
 async function startNodes() {
   compose(["up", "-d", "--build", "bitcoind"]);
@@ -29,8 +30,7 @@ async function openChannel() {
   const buyer = (...args) => JSON.parse(lncli("buyer", ...args));
   const seller = info("seller").identity_pubkey;
   // A channel that is used up does not count: the buyer then opens another one.
-  const usable = (...args) =>
-    buyer("listchannels", ...args).channels.filter(channel => Number(channel.local_balance) > 10_000).length;
+  const usable = () => buyer("listchannels").channels.some(channel => Number(channel.local_balance) > 10_000);
   const connect = () => {
     // Every time: after a restart the nodes can have other addresses.
     if (buyer("listpeers").peers.some(peer => peer.pub_key === seller)) return true;
@@ -54,7 +54,7 @@ The buyer needs test coins:
     await until("nodes are connected", connect);
     lncli("buyer", "openchannel", `--node_key=${seller}`, `--local_amt=${CHANNEL_SATS}`);
   }
-  await until("channel is open", () => connect() && usable("--active_only"), 900);
+  await until("buyer can pay the seller", () => connect() && canPay(1000), 900);
   return true;
 }
 
@@ -68,12 +68,16 @@ async function startShop() {
 async function buy() {
   const wallet = { payInvoice: async ({ invoice }) => ({ preimage: pay(invoice).payment_preimage }) };
   const res = await fetchWithX402(`${SHOP}/examples/lightning`, {}, { wallet });
-  if (!res.ok) throw new Error(`the purchase failed: ${res.status} ${await res.text()}`);
+  if (res.status !== 200) throw new Error(`the purchase failed: ${res.status} ${await res.text()}`);
 
-  const { transaction } = JSON.parse(atob(res.headers.get("payment-response")));
-  const { state, amt_paid_sat } = JSON.parse(lncli("seller", "lookupinvoice", transaction));
   console.log("ok   Alby's client bought:", await res.json());
-  console.log(`ok   the seller's node says: ${state}, ${amt_paid_sat} sats`);
+
+  const receipt = JSON.parse(atob(res.headers.get("payment-response")));
+  assert.equal(receipt.success, true);
+  const invoice = () => JSON.parse(lncli("seller", "lookupinvoice", receipt.transaction));
+  await until("the seller's node has collected the payment", () => invoice().state === "SETTLED");
+  assert.equal(invoice().amt_paid_msat, "1000000");
+  console.log("ok   it received exactly 1000 sats");
 }
 
 await startNodes();

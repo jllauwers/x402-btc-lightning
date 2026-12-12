@@ -6,7 +6,8 @@ RUN corepack enable && pnpm install --prod --frozen-lockfile
 
 FROM node:24.24.0-alpine
 WORKDIR /app
-ENV NODE_ENV=production REPLAY_DB_PATH=/data/replay.db
+# Inside the container, listen on all addresses: Docker's port mapping decides who can reach it.
+ENV NODE_ENV=production LISTEN_HOST=0.0.0.0 REPLAY_DB_PATH=/data/replay.db
 COPY --from=packages /app/node_modules ./node_modules
 COPY package.json LICENSE ./
 COPY src ./src

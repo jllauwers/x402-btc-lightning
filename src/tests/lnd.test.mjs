@@ -39,6 +39,7 @@ describe("LND adapter", () => {
     expect(method).toBe("POST");
     expect(url).toBe("/v1/invoices");
     expect(headers["grpc-metadata-macaroon"]).toBe(MACAROON);
+    expect(headers["content-type"]).toBe("application/json");
     expect(JSON.parse(body)).toEqual({
       value_msat: "1500",
       description_hash: Buffer.from(HASH, "hex").toString("base64"),

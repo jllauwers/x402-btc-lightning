@@ -14,24 +14,32 @@ const NETWORKS = {
 /** Load and check the settings. This is the only place that reads environment variables. */
 export function loadConfig() {
   const env = process.env;
-  const check = (name, valid, rule) => {
-    if (!valid(env[name] || "")) throw new Error(`${name} must be ${rule}`);
-    return env[name];
+  const check = (name, valid, rule, fallback = "") => {
+    const value = env[name] || fallback;
+    if (!valid(value)) throw new Error(`${name} must be ${rule}`);
+    return value;
   };
 
   return {
-    PORT: env.PORT || "8080",
+    PORT: check("PORT", port => /^\d+$/.test(port) && port >= 1 && port <= 65535, "a number from 1 to 65535", "8080"),
+    LISTEN_HOST: env.LISTEN_HOST || "127.0.0.1",
     PUBLIC_ORIGIN: check("PUBLIC_ORIGIN", isOrigin, "an address such as https://api.example.com, without a path"),
     NETWORK: NETWORKS[check("LIGHTNING_NETWORK", name => Object.hasOwn(NETWORKS, name), "testnet, signet or regtest")],
-    LND_REST_URL: check("LND_REST_URL", isHttpUrl, "a URL that starts with https:// or http://").replace(/\/$/, ""),
+    LND_REST_URL: check("LND_REST_URL", isPrivateUrl, "a URL that starts with https://").replace(/\/$/, ""),
     LND_MACAROON_HEX: check("LND_MACAROON_HEX", hex => /^([0-9a-f]{2})+$/i.test(hex), "a macaroon in hex"),
     LND_NODE_PUBKEY: check("LND_NODE_PUBKEY", key => /^0[23][0-9a-f]{64}$/.test(key), "66 lowercase hex characters"),
-    REPLAY_DB_PATH: env.REPLAY_DB_PATH || "data/replay.db"
+    REPLAY_DB_PATH: check("REPLAY_DB_PATH", path => !/^(file:|:memory:)/.test(path), "the path of a file", "data/replay.db")
   };
 }
 
 function isHttpUrl(value) {
   return /^https?:\/\//.test(value) && URL.canParse(value);
+}
+
+/** Nobody in between can read the macaroon: encrypted, or on this machine. */
+function isPrivateUrl(value) {
+  return isHttpUrl(value) &&
+    (value.startsWith("https:") || ["127.0.0.1", "localhost", "[::1]"].includes(new URL(value).hostname));
 }
 
 function isOrigin(value) {

@@ -10,7 +10,7 @@ message format and the checks are specified upstream, in `x402-foundation/x402`:
 This file describes only what is specific to this server.
 
 **Goal:** a client that knows only the URL gets a 402 with a Lightning invoice, pays it, sends back the preimage, and
-gets the resource exactly once, also when the server restarts in between.
+gets the resource. Each payment can be used at most once, also when the server restarts in between.
 
 ## Flow
 
@@ -61,6 +61,8 @@ them in `PAYMENT-RESPONSE`.
 
 Changing a price, the node or `PUBLIC_ORIGIN` makes invoices that are paid but not yet used worthless.
 
+A receipt says that the payment was accepted, not that the route worked: a client must also look at the status.
+
 After a 402 **without** a new invoice, a client should look at the reason before it pays again.
 
 ## Security
@@ -83,12 +85,13 @@ The server does not start when a setting is missing or malformed.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | Port of this server |
+| `LISTEN_HOST` | `127.0.0.1` | Address it listens on. By default only this machine can reach it, so that nobody can go around the proxy |
 | `PUBLIC_ORIGIN` | required | Address clients use, such as `https://api.example.com`, without a path |
 | `LIGHTNING_NETWORK` | required | `testnet`, `signet` (also for Mutinynet) or `regtest`. Mainnet is refused |
-| `LND_REST_URL` | required | Address of LND's REST API, normally `https://` |
+| `LND_REST_URL` | required | Address of LND's REST API. Must be `https://`, or `http://` on this machine only |
 | `LND_MACAROON_HEX` | required | Macaroon in hex |
 | `LND_NODE_PUBKEY` | required | The node's public key: `identity_pubkey` in `lncli getinfo` |
-| `REPLAY_DB_PATH` | `data/replay.db` | The record of used payments |
+| `REPLAY_DB_PATH` | `data/replay.db` | The record of used payments. Must be a file, not SQLite's memory |
 
 The scheme defines ids for mainnet and testnet only. For signet and regtest this server uses ids that follow the same
 rule and that other x402 Lightning tools use too: see `src/config.mjs`.
