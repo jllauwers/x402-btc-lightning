@@ -24,6 +24,6 @@
   },
   "devDependencies": {
     "@getalby/lightning-tools": "^10.0.0",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }
