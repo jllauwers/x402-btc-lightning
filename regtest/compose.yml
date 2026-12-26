@@ -2,7 +2,7 @@
 name: x402-regtest
 
 x-lnd: &lnd
-  image: lightninglabs/lnd:v0.21.8-beta
+  image: lightninglabs/lnd:v0.22.0-beta
   depends_on: [bitcoind]
   restart: on-failure # bitcoind needs a moment to start
   command:
