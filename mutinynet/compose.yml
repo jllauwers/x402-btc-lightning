@@ -8,7 +8,7 @@ x-locked-down: &locked-down
 
 x-lnd: &lnd
   <<: *locked-down
-  image: lightninglabs/lnd:v0.21.8-beta
+  image: lightninglabs/lnd:v0.22.0-beta
   # LND does not reconnect by itself to a Bitcoin node that was replaced.
   depends_on: { bitcoind: { condition: service_started, restart: true } }
   stop_grace_period: 1m
